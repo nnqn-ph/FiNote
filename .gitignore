@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 finote.db-shm
 finote.db-wal
+.jwt_secret
+.env
+*.test.db*
