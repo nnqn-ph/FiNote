@@ -204,7 +204,12 @@ function createStage2Router({ requireAuth, isValidDateString, isValidMonthString
     if (!updated) {
       return res.status(404).json({ error: 'Không tìm thấy mục tiêu.' });
     }
-    return res.json({ message: 'Đã cập nhật mục tiêu tiết kiệm.', ...updated });
+    const msg = updated.reopenedFromCompleted
+      ? `Đã cập nhật mục tiêu và chuyển lại sang Đang thực hiện do tiến độ dưới 100%.`
+      : (updated.justCompleted
+          ? `Chúc mừng! Mục tiêu "${updated.goal.name}" đã hoàn thành!`
+          : 'Đã cập nhật mục tiêu tiết kiệm.');
+    return res.json({ message: msg, ...updated });
   });
 
   router.delete('/goals/:id', (req, res) => {
@@ -246,7 +251,9 @@ function createStage2Router({ requireAuth, isValidDateString, isValidMonthString
     return res.status(201).json({
       message: result.justCompleted
         ? `Chúc mừng! Bạn đã hoàn thành mục tiêu "${result.goal.name}"!`
-        : 'Đã thêm khoản đóng góp.',
+        : (result.resumedFromPaused
+            ? `Đã thêm khoản đóng góp và tự động chuyển mục tiêu "${result.goal.name}" sang Đang thực hiện.`
+            : 'Đã thêm khoản đóng góp.'),
       ...result
     });
   });
@@ -449,8 +456,12 @@ function createStage2Router({ requireAuth, isValidDateString, isValidMonthString
     try {
       const buffer = await importExportService.buildExcelExport(req.userId, req.query);
       const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `finote_report_${stamp}.xlsx`;
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.setHeader('Content-Disposition', `attachment; filename=finote_report_${stamp}.xlsx`);
+      res.setHeader('X-Suggested-Filename', filename);
+      if (req.query.mode !== 'blob') {
+        res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
+      }
       return res.send(Buffer.from(buffer));
     } catch (err) {
       return res.status(500).json({ error: 'Lỗi khi xuất tệp Excel: ' + err.message });
@@ -461,8 +472,12 @@ function createStage2Router({ requireAuth, isValidDateString, isValidMonthString
     try {
       const buffer = await importExportService.buildPdfExport(req.userId, req.query);
       const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `finote_report_${stamp}.pdf`;
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename=finote_report_${stamp}.pdf`);
+      res.setHeader('X-Suggested-Filename', filename);
+      if (req.query.mode !== 'blob') {
+        res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
+      }
       return res.send(buffer);
     } catch (err) {
       return res.status(500).json({ error: 'Lỗi khi xuất tệp PDF: ' + err.message });

@@ -318,7 +318,7 @@ function detectIntent(userId, rawQuestion, referenceMonth) {
 
   // 2. Mutation / transactional action guard (AI Assistant is read-only)
   if (
-    /\b(them|tao|xoa|sua|cap nhat|chinh sua|doi|ghi nhan|huy)\s+(giao dich|khoan chi|khoan thu|ngan sach|muc tieu|lich dinh ky)\b/.test(norm) ||
+    /\b(them|tao|xoa|sua|cap nhat|chinh sua|doi|ghi nhan|huy)\b(?:\s+\w+){0,4}\s+\b(giao dich|khoan chi|khoan thu|khoan nay|ngan sach|muc tieu|lich dinh ky|du lieu)\b/.test(norm) ||
     /\bchuyen tien\b|\bthanh toan\b/.test(norm)
   ) {
     return { intent: 'action_refusal', targetMonth: referenceMonth };

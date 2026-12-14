@@ -223,7 +223,7 @@
         <div id="headerNotificationPanel" class="notification-popover" hidden>
           <div class="notification-popover-header">
             <span>🔔 Trung tâm thông báo</span>
-            <button type="button" id="btnMarkAllNotifsRead" class="btn-inline-link" style="font-size: 0.75rem; display: none;">Đánh dấu đã đọc</button>
+            <button type="button" id="btnMarkAllNotifsRead" class="btn-inline-link" style="font-size: 0.75rem;" hidden>Đánh dấu đã đọc</button>
           </div>
           <div id="headerNotificationList" class="notification-popover-body">
             <p class="text-muted">Đang kiểm tra thông báo tài chính...</p>
@@ -1219,11 +1219,19 @@
 
               <div class="dash-card">
                 <div class="dash-card-header">
-                  <h3 class="dash-card-title">📈 Đánh giá mô hình (Walk-Forward)</h3>
+                  <h3 class="dash-card-title">📊 Dự báo chi tiêu theo danh mục tháng tới</h3>
                 </div>
-                <div id="aiForecastModelsBox" class="preview-stack-list" style="margin-bottom: 18px;"></div>
-                <h4 class="ai-sub-heading">Dự báo chi tiêu theo danh mục tháng tới</h4>
-                <div id="aiCategoryForecastList" class="preview-stack-list"></div>
+                <div id="aiCategoryForecastList" class="preview-stack-list" style="margin-bottom: 16px;"></div>
+
+                <details id="aiForecastModelsDetails" class="ai-tech-details">
+                  <summary class="ai-tech-summary">
+                    <span class="ai-tech-summary-label">Chi tiết kỹ thuật mô hình (Walk-Forward)</span>
+                    <span class="ai-tech-summary-badge">MAE · RMSE · MAPE</span>
+                  </summary>
+                  <div class="ai-tech-body">
+                    <div id="aiForecastModelsBox" class="preview-stack-list"></div>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
@@ -1248,6 +1256,10 @@
               <div class="ai-history-head">
                 <span class="ai-history-title">💬 Lịch sử hội thoại</span>
                 <span id="aiConvCountBadge" class="ai-conv-count">0</span>
+              </div>
+              <div class="ai-conv-search-wrap">
+                <label for="aiConvSearchInput" class="visually-hidden">Tìm kiếm cuộc trò chuyện AI</label>
+                <input type="search" id="aiConvSearchInput" class="ai-conv-search-input" placeholder="Tìm hội thoại..." autocomplete="off">
               </div>
               <div id="aiConversationList" class="ai-conversation-list">
                 <p class="text-muted" style="font-size: 12.5px; padding: 12px;">Đang tải lịch sử...</p>
@@ -1290,6 +1302,46 @@
         </section>
 
       </main>
+    </div>
+
+    <!-- Floating Hybrid AI Assistant Widget (Authenticated pages only; synced with full AI Assistant tab) -->
+    <div id="aiFloatingRoot" class="ai-floating-root">
+      <div id="aiFloatingPanel" class="ai-floating-panel" role="region" aria-label="Cửa sổ Trợ lý AI nhanh" hidden>
+        <div class="ai-float-header">
+          <div class="ai-float-head-info">
+            <span class="ai-float-badge" aria-hidden="true">🤖</span>
+            <div style="min-width:0;">
+              <div class="ai-float-title">FiNote AI Assistant</div>
+              <div id="aiFloatConvTitle" class="ai-float-subtitle">Trợ lý tài chính cá nhân</div>
+            </div>
+          </div>
+          <div class="ai-float-controls">
+            <button type="button" id="btnAiFloatNewChat" class="ai-float-ctrl-btn" title="Cuộc trò chuyện mới" aria-label="Cuộc trò chuyện mới">＋</button>
+            <button type="button" id="btnAiFloatExpand" class="ai-float-ctrl-btn" title="Mở rộng thành trang AI Assistant đầy đủ" aria-label="Mở rộng sang trang AI Assistant">⤢</button>
+            <button type="button" id="btnAiFloatMinimize" class="ai-float-ctrl-btn" title="Thu gọn cửa sổ chat" aria-label="Thu gọn">─</button>
+            <button type="button" id="btnAiFloatClose" class="ai-float-ctrl-btn" title="Đóng cửa sổ chat" aria-label="Đóng">✕</button>
+          </div>
+        </div>
+
+        <div id="aiFloatPrompts" class="ai-float-prompts" aria-label="Câu hỏi gợi ý nhanh">
+          <button type="button" class="btn-chip-subtle ai-float-prompt-chip" data-prompt="Phân tích tình hình tài chính tháng này.">Tài chính tháng này</button>
+          <button type="button" class="btn-chip-subtle ai-float-prompt-chip" data-prompt="Tôi đang chi nhiều tiền nhất vào đâu?">Chi nhiều nhất?</button>
+          <button type="button" class="btn-chip-subtle ai-float-prompt-chip" data-prompt="Ngân sách nào của tôi đang có nguy cơ vượt mức?">Ngân sách?</button>
+        </div>
+
+        <div id="aiFloatFeed" class="ai-float-feed" aria-live="polite"></div>
+
+        <form id="aiFloatForm" class="ai-float-input-bar" novalidate>
+          <label for="aiFloatInput" class="visually-hidden">Hỏi nhanh Trợ lý AI</label>
+          <input type="text" id="aiFloatInput" class="form-control-pill ai-float-input" placeholder="Hỏi nhanh về thu chi, ngân sách..." maxlength="800" autocomplete="off" enterkeyhint="send" required>
+          <button type="submit" id="btnSendAiFloat" class="ai-float-send-btn" aria-label="Gửi câu hỏi">Gửi</button>
+        </form>
+      </div>
+
+      <button type="button" id="aiFloatingBtn" class="ai-floating-launcher" aria-label="Mở Trợ lý AI FiNote" aria-expanded="false" aria-controls="aiFloatingPanel" title="Hỏi nhanh Trợ lý AI FiNote">
+        <span class="ai-launcher-icon" aria-hidden="true">💬</span>
+        <span class="ai-launcher-label">Trợ lý AI</span>
+      </button>
     </div>
   </div>
 

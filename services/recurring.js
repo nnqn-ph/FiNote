@@ -1,5 +1,6 @@
 const dbHelper = require('../database');
 const budgetsService = require('./budgets');
+const anomalyDetection = require('../ai/anomaly_detection');
 const db = dbHelper.db;
 
 function getTodayDateStr() {
@@ -129,7 +130,13 @@ function processDueRecurring(userId = null, asOfDateStr = null) {
 
   for (const key of affectedBudgetMonths) {
     const [uidStr, month] = key.split('::');
-    budgetsService.reconcileBudgetAlerts(parseInt(uidStr, 10), month);
+    const uid = parseInt(uidStr, 10);
+    budgetsService.reconcileBudgetAlerts(uid, month);
+    try {
+      anomalyDetection.runAnomalyDetection(uid, { month });
+    } catch (_) {
+      // Non-fatal: anomaly detection failure must not break recurring transaction generation
+    }
   }
 
   return { generatedCount: generated.length, generated };
@@ -199,17 +206,34 @@ function updateRecurring(userId, id, payload) {
   if (!existing) return null;
 
   const { name, type, amount, categoryId, categoryName, description, note, frequency, startDate, endDate, status } = payload;
+  const nextFreq = frequency || existing.frequency;
   const nextStart = startDate || existing.start_date;
   const anchorDay = parseInt(nextStart.split('-')[2], 10);
   const nextEnd = endDate !== undefined ? (endDate || null) : existing.end_date;
 
-  // Determine next_run_date safely without re-running dates already executed
+  // Preserve forward next_run_date unless schedule cadence/start changed; never rewind past skipped paused periods
   let nextRun = existing.next_run_date;
-  if (existing.last_run_date) {
-    nextRun = computeNextRunDate(existing.last_run_date, frequency || existing.frequency, anchorDay);
-  } else {
+  const scheduleChanged = nextFreq !== existing.frequency || nextStart !== existing.start_date;
+  if (!existing.last_run_date && !existing.next_run_date) {
     nextRun = nextStart;
+  } else if (!existing.last_run_date) {
+    nextRun = scheduleChanged ? nextStart : existing.next_run_date;
+  } else if (scheduleChanged) {
+    nextRun = computeNextRunDate(existing.last_run_date, nextFreq, anchorDay);
+    if (existing.next_run_date && nextRun && nextRun < existing.next_run_date) {
+      let guard = 0;
+      while (nextRun && nextRun < existing.next_run_date && guard < 1000) {
+        guard++;
+        nextRun = computeNextRunDate(nextRun, nextFreq, anchorDay);
+      }
+    }
+  } else if (nextRun === null && existing.last_run_date) {
+    const candidate = computeNextRunDate(existing.last_run_date, nextFreq, anchorDay);
+    if (!nextEnd || (candidate && candidate <= nextEnd)) {
+      nextRun = candidate;
+    }
   }
+
   if (nextEnd && nextRun && nextRun > nextEnd) {
     nextRun = null;
   }
@@ -228,7 +252,7 @@ function updateRecurring(userId, id, payload) {
     categoryName ?? existing.category_name,
     description ?? existing.description,
     note !== undefined ? note : existing.note,
-    frequency ?? existing.frequency,
+    nextFreq,
     anchorDay,
     nextStart,
     nextEnd,
@@ -245,14 +269,28 @@ function toggleRecurringStatus(userId, id, status, syncAsOfDate = null) {
   const existing = db.prepare('SELECT * FROM recurring_transactions WHERE id = ? AND user_id = ?').get(id, userId);
   if (!existing) return null;
 
-  db.prepare('UPDATE recurring_transactions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?').run(
-    status,
-    id,
-    userId
-  );
+  const effectiveDate = syncAsOfDate || getTodayDateStr();
+  let nextRunDate = existing.next_run_date;
+
+  // Skip missed periods that elapsed while paused so resuming never backfills old transactions
+  if (status === 'active' && existing.status === 'paused' && nextRunDate) {
+    let guard = 0;
+    while (nextRunDate && nextRunDate < effectiveDate && guard < 1000) {
+      guard++;
+      nextRunDate = computeNextRunDate(nextRunDate, existing.frequency, existing.anchor_day);
+      if (existing.end_date && nextRunDate && nextRunDate > existing.end_date) {
+        nextRunDate = null;
+        break;
+      }
+    }
+  }
+
+  db.prepare(
+    'UPDATE recurring_transactions SET status = ?, next_run_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?'
+  ).run(status, nextRunDate, id, userId);
 
   if (status === 'active') {
-    processDueRecurring(userId, syncAsOfDate || getTodayDateStr());
+    processDueRecurring(userId, effectiveDate);
   }
 
   return db.prepare('SELECT * FROM recurring_transactions WHERE id = ?').get(id);

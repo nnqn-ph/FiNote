@@ -434,7 +434,7 @@ function seedAndMigrateDatabase() {
 seedAndMigrateDatabase();
 
 function normalizeText(str) {
-  return String(str || '').toLowerCase().trim();
+  return String(str || '').normalize('NFC').toLowerCase().trim();
 }
 
 module.exports = {
@@ -446,6 +446,14 @@ module.exports = {
   // User queries
   getUserByEmailOrPhone: (identifier) => {
     const trimmed = String(identifier || '').trim();
+    const digits = trimmed.replace(/[\s\-().+]/g, '');
+    if (/^\d{8,15}$/.test(digits)) {
+      return db.prepare(`
+        SELECT * FROM users
+        WHERE LOWER(email) = LOWER(?)
+           OR (phone IS NOT NULL AND phone != '' AND (phone = ? OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') = ?))
+      `).get(trimmed, trimmed, digits);
+    }
     return db.prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?) OR (phone IS NOT NULL AND phone != '' AND phone = ?)").get(trimmed, trimmed);
   },
   getUserByEmail: (email) => db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(String(email || '').trim()),

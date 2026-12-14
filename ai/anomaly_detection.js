@@ -99,11 +99,12 @@ function detectValueOutliers(userId, targetMonth, { includeAllMonths = false } =
       const stdZ = baseStd > 0 ? (amount - baseMean) / baseStd : null;
       const modZ = modifiedZScore(amount, baseline);
       const ratio = amount / referenceBase;
+      const meanRatio = baseMean > 0 ? amount / baseMean : 0;
       const diffAbs = amount - referenceBase;
 
       const iqrTriggered = baseline.length >= 3 && iqr > 0 && amount > iqrUpper;
       const zTriggered = (stdZ !== null && stdZ >= 2.2) || (modZ !== null && modZ >= 3.0);
-      const extremeRatioTriggered = ratio >= 2.3 && diffAbs >= 100000;
+      const extremeRatioTriggered = (ratio >= 2.3 && diffAbs >= 100000) || (amount >= 200000 && meanRatio >= 2.0 && ratio >= 1.8 && diffAbs >= 100000);
 
       // Guard against tight small-variance noise
       if (ratio >= 1.5 && diffAbs >= 50000 && (iqrTriggered || zTriggered || extremeRatioTriggered)) {

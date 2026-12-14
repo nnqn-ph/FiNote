@@ -118,6 +118,7 @@
     // Alerts banner
     const alertBanner = document.getElementById('budgetAlertsBanner');
     const alertList = document.getElementById('budgetAlertsList');
+    const markBannerBtn = document.getElementById('btnMarkAlertsRead');
     if (data.alerts && data.alerts.length > 0) {
       alertBanner.style.display = 'block';
       alertList.innerHTML = data.alerts.map(a => `
@@ -125,6 +126,11 @@
           <strong>${escapeHtml(a.target_name)}</strong>: Đã sử dụng <strong>${a.usage_percent}%</strong> (đạt ngưỡng cảnh báo ${a.threshold}%).
         </div>
       `).join('');
+      if (markBannerBtn) {
+        const hasUnread = Number(data.unreadAlertCount || 0) > 0;
+        markBannerBtn.disabled = !hasUnread;
+        markBannerBtn.textContent = hasUnread ? 'Đánh dấu đã xem' : 'Đã xem ✓';
+      }
     } else {
       alertBanner.style.display = 'none';
     }
@@ -226,6 +232,12 @@
     }
 
     renderBudgetChart(data.categories || []);
+
+    const core = C();
+    const curMonth = core.state.currentMonth || core.getCurrentMonthStr();
+    if (data.month === curMonth && typeof core.updateHeaderNotifications === 'function') {
+      core.updateHeaderNotifications(data, null, data.month);
+    }
   }
 
   function renderBudgetChart(categories) {
@@ -329,6 +341,14 @@
     paused: 'Tạm dừng',
     cancelled: 'Đã hủy'
   };
+
+  function syncGoalFilterTab(newStatus) {
+    if (!newStatus || s2State.goalFilterStatus === 'all' || s2State.goalFilterStatus === newStatus) return;
+    s2State.goalFilterStatus = newStatus;
+    document.querySelectorAll('.goal-filter-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.goalStatus === newStatus);
+    });
+  }
 
   async function renderGoals() {
     const core = C();
@@ -672,15 +692,27 @@
       }
 
       // Anomalies
-      const anomData = await core.apiRequest('/api/ai/anomalies');
+      const anomMonthParam = (s2State.reportPeriod === 'month' && s2State.reportMonth)
+        ? `?month=${encodeURIComponent(s2State.reportMonth)}`
+        : '';
+      const anomData = await core.apiRequest(`/api/ai/anomalies${anomMonthParam}`);
       const anomBox = document.getElementById('anomalyNoticeBox');
-      if (anomData.anomalies && anomData.anomalies.length > 0) {
+      const anomItems = anomData.anomalies || anomData.alerts || [];
+      if (anomItems.length > 0) {
         anomBox.style.display = 'block';
         document.getElementById('anomalyListContent').innerHTML =
-          '<ul style="padding-left:18px;">' +
-          anomData.anomalies.map(a =>
-            `<li>Khoản chi <strong>${core.escapeHtml(a.description)}</strong> (${core.formatMoney(a.amount)}) ngày ${core.formatDateDisplay(a.date)} cao hơn ${a.spikeRatio}% trung bình nhóm ${core.escapeHtml(a.category_name)}.</li>`
-          ).join('') + '</ul>';
+          '<ul style="padding-left:18px; display:flex; flex-direction:column; gap:6px;">' +
+          anomItems.map(a => {
+            const title = core.escapeHtml(a.title || a.description || 'Cảnh báo chi tiêu bất thường');
+            const fallbackPct = a.deviation_percent != null
+              ? ` (${Math.round(Number(a.deviation_percent))}% so với mức chuẩn ${core.formatMoney(a.baseline_amount)})`
+              : '';
+            const detail = core.escapeHtml(
+              a.reason ||
+              `${a.related_category ? `${a.related_category}: ` : ''}${core.formatMoney(a.amount)}${fallbackPct}`
+            );
+            return `<li><strong>${title}:</strong> ${detail}</li>`;
+          }).join('') + '</ul>';
       } else {
         anomBox.style.display = 'none';
       }
@@ -864,18 +896,28 @@
     const core = C();
     const token = core.getAuthToken();
     try {
-      const res = await fetch(`${core.API_BASE}${url}`, {
+      const sep = url.includes('?') ? '&' : '?';
+      const fetchUrl = `${core.API_BASE}${url}${sep}mode=blob`;
+      const res = await fetch(fetchUrl, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
+      if (!res.ok || res.status === 204) {
+        if (res.status === 401 && core.clearAuthSession && core.showAuthScreen) {
+          core.clearAuthSession();
+          core.showAuthScreen();
+        }
+        const err = res.status === 204 ? {} : await res.json().catch(() => ({}));
         throw new Error(err.error || 'Không thể xuất tệp dữ liệu.');
       }
+      const xFilename = res.headers.get('x-suggested-filename');
       const disp = res.headers.get('content-disposition') || '';
       const match = disp.match(/filename=([^;]+)/i);
-      const filename = match ? match[1].replace(/["']/g, '').trim() : fallbackFilename;
+      const filename = (xFilename && xFilename.trim()) || (match ? match[1].replace(/["']/g, '').trim() : fallbackFilename);
 
       const blob = await res.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error('Tệp xuất ra bị rỗng (0 bytes). Vui lòng thử lại.');
+      }
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
@@ -883,7 +925,7 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(objUrl);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
       core.showToast(`Đã xuất tệp ${filename}`);
     } catch (err) {
       core.showToast(err.message, true);
@@ -972,11 +1014,16 @@
       }
     });
     document.getElementById('btnMarkAlertsRead').addEventListener('click', async () => {
-      await core.apiRequest('/api/budgets/alerts/read', {
-        method: 'POST',
-        body: JSON.stringify({ month: s2State.budgetMonth })
-      });
-      core.showToast('Đã đánh dấu đã xem cảnh báo.');
+      try {
+        await core.apiRequest('/api/budgets/alerts/read', {
+          method: 'POST',
+          body: JSON.stringify({ month: s2State.budgetMonth })
+        });
+        core.showToast('Đã đánh dấu đã xem cảnh báo.');
+        await renderBudgets();
+      } catch (err) {
+        core.showToast(err.message, true);
+      }
     });
 
     document.getElementById('budgetForm').addEventListener('submit', async (e) => {
@@ -1097,6 +1144,7 @@
             : await core.apiRequest('/api/goals', { method: 'POST', body: JSON.stringify(payload) });
           core.closeDialog('goalModal');
           core.showToast(res.justCompleted ? `🎉 Chúc mừng! Mục tiêu "${res.goal.name}" đã hoàn thành!` : res.message);
+          syncGoalFilterTab(res.goal?.status);
           renderGoals();
         } catch (err) {
           core.showToast(err.message, true);
@@ -1135,6 +1183,7 @@
             : await core.apiRequest(`/api/goals/${goalId}/contributions`, { method: 'POST', body: JSON.stringify(payload) });
           core.closeDialog('contributionModal');
           core.showToast(res.message);
+          syncGoalFilterTab(res.goal?.status);
           renderGoals();
           if (document.getElementById('goalDetailModal').open) openGoalDetail(goalId);
         } catch (err) {
@@ -1179,8 +1228,9 @@
       const delBtn = e.target.closest('[data-del-contrib]');
       if (delBtn) {
         confirmStage2Delete('Xóa khoản đóng góp?', 'Số tiền đã tích lũy (và giao dịch chi liên kết nếu có) sẽ được cập nhật lại.', async () => {
-          await core.apiRequest(`/api/goals/contributions/${delBtn.dataset.delContrib}`, { method: 'DELETE' });
+          const delRes = await core.apiRequest(`/api/goals/contributions/${delBtn.dataset.delContrib}`, { method: 'DELETE' });
           core.showToast('Đã xóa khoản đóng góp.');
+          syncGoalFilterTab(delRes.goal?.status);
           renderGoals();
           openGoalDetail(delBtn.dataset.goalId);
         });
@@ -1192,9 +1242,14 @@
     document.getElementById('btnRecTypeExpense').addEventListener('click', () => setRecurringModalType('expense'));
     document.getElementById('btnRecTypeIncome').addEventListener('click', () => setRecurringModalType('income'));
     document.getElementById('btnRunRecurringNow').addEventListener('click', async () => {
-      const res = await core.apiRequest('/api/recurring/process', { method: 'POST', body: '{}' });
-      core.showToast(res.message);
-      renderRecurring();
+      try {
+        const res = await core.apiRequest('/api/recurring/process', { method: 'POST', body: '{}' });
+        core.showToast(res.message);
+        await renderRecurring();
+        if (core.updateHeaderNotifications) await core.updateHeaderNotifications();
+      } catch (err) {
+        core.showToast(err.message, true);
+      }
     });
 
     document.getElementById('recurringForm').addEventListener('submit', async (e) => {
@@ -1239,7 +1294,8 @@
             : await core.apiRequest('/api/recurring', { method: 'POST', body: JSON.stringify(payload) });
           core.closeDialog('recurringModal');
           core.showToast(res.message);
-          renderRecurring();
+          await renderRecurring();
+          if (core.updateHeaderNotifications) await core.updateHeaderNotifications();
         } catch (err) {
           core.showToast(err.message, true);
         }
@@ -1249,12 +1305,17 @@
     document.getElementById('recurringTableBody').addEventListener('click', async (e) => {
       const tBtn = e.target.closest('[data-rec-toggle]');
       if (tBtn) {
-        const res = await core.apiRequest(`/api/recurring/${tBtn.dataset.recToggle}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: tBtn.dataset.status })
-        });
-        core.showToast(res.message);
-        renderRecurring();
+        try {
+          const res = await core.apiRequest(`/api/recurring/${tBtn.dataset.recToggle}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: tBtn.dataset.status })
+          });
+          core.showToast(res.message);
+          await renderRecurring();
+          if (core.updateHeaderNotifications) await core.updateHeaderNotifications();
+        } catch (err) {
+          core.showToast(err.message, true);
+        }
         return;
       }
       const hBtn = e.target.closest('[data-rec-history]');
@@ -1416,7 +1477,13 @@
           core.closeDialog('importModal');
           core.showToast(res.message);
           await core.loadCategories();
-          core.renderTransactions(true);
+          if (core.state.activeView === 'dashboard') {
+            await core.renderDashboard();
+          } else {
+            if (core.state.activeView === 'transactions') await core.renderTransactions(true);
+            else if (core.state.activeView === 'reports') await renderReports();
+            if (core.updateHeaderNotifications) await core.updateHeaderNotifications(null, null, core.state.currentMonth);
+          }
         } catch (err) {
           core.showToast(err.message, true);
         }
@@ -1424,8 +1491,26 @@
     });
   }
 
+  function resetSessionState() {
+    s2State.budgetMonth = C().getCurrentMonthStr();
+    s2State.goalFilterStatus = 'all';
+    s2State.activeGoalId = null;
+    s2State.recurringType = 'expense';
+    s2State.reportPeriod = 'month';
+    s2State.reportMonth = C().getCurrentMonthStr();
+    s2State.reportFromDate = '';
+    s2State.reportToDate = '';
+    s2State.pendingDeleteFn = null;
+    s2State.importPreviewData = null;
+    if (s2State.budgetChart) { try { s2State.budgetChart.destroy(); } catch {} s2State.budgetChart = null; }
+    if (s2State.donutChart) { try { s2State.donutChart.destroy(); } catch {} s2State.donutChart = null; }
+    const prevArea = document.getElementById('importPreviewArea');
+    if (prevArea) prevArea.style.display = 'none';
+  }
+
   window.Stage2 = {
     init,
+    resetSessionState,
     renderDashboardPreviews,
     renderBudgets,
     renderGoals,

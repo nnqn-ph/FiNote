@@ -13,6 +13,9 @@
     forecastChart: null,
     conversationId: null,
     conversations: [],
+    currentMessages: [],
+    convSearchQuery: '',
+    floatingOpen: false,
     sendingChat: false
   };
 
@@ -455,13 +458,20 @@
       s3State.forecastChart = null;
     }
 
+    const rate = C().EXCHANGE_RATES[C().getCurrency()] || 1;
+    const scaleVal = (v) => (v === null || v === undefined ? null : Math.round((Number(v) / rate) * 100) / 100);
+
     const hist = fc.historicalSeries || [];
     const nextExp = fc.nextMonthForecast?.expense;
     const labels = [...hist.map(h => h.month), fc.forecastMonth];
-    const actualExpenses = [...hist.map(h => h.expense), null];
-    const forecastPoints = [...hist.map((_, i) => (i === hist.length - 1 ? hist[i].expense : null)), nextExp?.predictedAmount ?? null];
+    const actualRaw = [...hist.map(h => h.expense), null];
+    const forecastRaw = [...hist.map((_, i) => (i === hist.length - 1 ? hist[i].expense : null)), nextExp?.predictedAmount ?? null];
     const budgetRef = fc.nextMonthForecast?.budgetReference;
-    const budgetLine = budgetRef ? labels.map(() => budgetRef) : null;
+    const budgetRaw = budgetRef ? labels.map(() => budgetRef) : null;
+
+    const actualExpenses = actualRaw.map(scaleVal);
+    const forecastPoints = forecastRaw.map(scaleVal);
+    const budgetLine = budgetRaw ? budgetRaw.map(scaleVal) : null;
 
     const isDark = document.body.classList.contains('dark-mode');
     const tickColor = isDark ? '#94a3b8' : '#64748b';
@@ -471,6 +481,7 @@
       {
         label: 'Chi tiêu thực tế',
         data: actualExpenses,
+        rawSeries: actualRaw,
         borderColor: '#ef4444',
         backgroundColor: 'rgba(239,68,68,0.15)',
         tension: 0.25,
@@ -480,6 +491,7 @@
       {
         label: 'Dự báo thống kê',
         data: forecastPoints,
+        rawSeries: forecastRaw,
         borderColor: '#3b82f6',
         backgroundColor: 'rgba(59,130,246,0.2)',
         borderDash: [6, 4],
@@ -493,6 +505,7 @@
       datasets.push({
         label: 'Ngân sách tham chiếu',
         data: budgetLine,
+        rawSeries: budgetRaw,
         borderColor: '#f59e0b',
         borderDash: [4, 4],
         pointRadius: 0,
@@ -510,7 +523,11 @@
           legend: { labels: { color: tickColor } },
           tooltip: {
             callbacks: {
-              label: (ctx) => `${ctx.dataset.label}: ${C().formatMoney(ctx.parsed.y)}`
+              label: (ctx) => {
+                const rawVal = ctx.dataset?.rawSeries?.[ctx.dataIndex];
+                const vnd = rawVal !== undefined && rawVal !== null ? rawVal : (ctx.parsed.y * rate);
+                return `${ctx.dataset.label}: ${C().formatMoney(vnd)}`;
+              }
             }
           }
         },
@@ -538,21 +555,46 @@
     return dt.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
 
+  function normSearchText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .trim();
+  }
+
   function renderConversationList(conversations) {
     const listEl = document.getElementById('aiConversationList');
     const countBadge = document.getElementById('aiConvCountBadge');
+    const allConvs = Array.isArray(conversations) ? conversations : [];
     const { escapeHtml } = C();
-    if (countBadge) countBadge.textContent = String((conversations || []).length);
+    if (countBadge) countBadge.textContent = String(allConvs.length);
     if (!listEl) return;
 
-    if (!conversations || conversations.length === 0) {
+    const qNorm = normSearchText(s3State.convSearchQuery);
+    const filtered = qNorm
+      ? allConvs.filter(c => {
+          const hay = `${normSearchText(c.title)} ${normSearchText(c.lastMessagePreview)}`;
+          return hay.includes(qNorm);
+        })
+      : allConvs;
+
+    if (allConvs.length === 0) {
       listEl.innerHTML = `<div class="ai-conv-empty">
         <p class="text-muted" style="font-size:12.5px;margin:0;">Chưa có hội thoại nào. Hãy gửi câu hỏi đầu tiên hoặc bấm "+ Cuộc trò chuyện mới".</p>
       </div>`;
       return;
     }
 
-    listEl.innerHTML = conversations.map(c => {
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="ai-conv-empty">
+        <p class="text-muted" style="font-size:12.5px;margin:0;">Không tìm thấy cuộc trò chuyện nào khớp với "${escapeHtml(s3State.convSearchQuery)}".</p>
+      </div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(c => {
       const isActive = Number(c.id) === Number(s3State.conversationId);
       const timeLabel = formatConvTime(c.updatedAt || c.createdAt);
       const countText = `${Number(c.messageCount || 0)} tin nhắn`;
@@ -570,10 +612,12 @@
   }
 
   async function renderAssistantView(explicitConvId = undefined) {
-    const feed = document.getElementById('aiChatFeed');
+    const mainFeed = document.getElementById('aiChatFeed');
+    const floatFeed = document.getElementById('aiFloatFeed');
     const titleEl = document.getElementById('aiActiveConvTitle');
+    const floatTitleEl = document.getElementById('aiFloatConvTitle');
     const metaEl = document.getElementById('aiActiveConvMeta');
-    if (!feed) return;
+    if (!mainFeed && !floatFeed) return;
 
     const targetConvId = explicitConvId !== undefined ? explicitConvId : s3State.conversationId;
     try {
@@ -581,7 +625,6 @@
         C().apiRequest('/api/ai/assistant/conversations'),
         C().apiRequest(`/api/ai/assistant/history${targetConvId ? `?conversationId=${encodeURIComponent(targetConvId)}` : ''}`).catch(async (err) => {
           if (targetConvId) {
-            // Selected conversation may have been deleted; fallback cleanly to latest
             return C().apiRequest('/api/ai/assistant/history');
           }
           throw err;
@@ -590,19 +633,20 @@
 
       s3State.conversations = Array.isArray(convData.conversations) ? convData.conversations : [];
       s3State.conversationId = histData.conversationId || (s3State.conversations[0]?.id ?? null);
+      s3State.currentMessages = Array.isArray(histData.messages) ? histData.messages : [];
       if (typeof C().saveUserPreferences === 'function') {
         C().saveUserPreferences({ aiConversationId: s3State.conversationId });
       }
 
-      if (titleEl) {
-        titleEl.textContent = histData.title || 'Trợ lý tài chính FiNote';
-      }
+      const activeTitle = histData.title || 'Trợ lý tài chính FiNote';
+      if (titleEl) titleEl.textContent = activeTitle;
+      if (floatTitleEl) floatTitleEl.textContent = activeTitle;
       if (metaEl) {
         metaEl.textContent = histData.updatedAt ? `Cập nhật: ${formatConvTime(histData.updatedAt)}` : '';
       }
 
       renderConversationList(s3State.conversations);
-      renderChatMessages(histData.messages || []);
+      renderChatMessages(s3State.currentMessages);
     } catch (err) {
       C().showToast('Không thể tải lịch sử chat AI: ' + err.message, true);
     }
@@ -640,23 +684,19 @@
     return { headline: clean, body: '' };
   }
 
-  function renderChatMessages(messages) {
-    const feed = document.getElementById('aiChatFeed');
+  function buildChatMessagesHtml(messages, compact = false) {
     const { escapeHtml } = C();
-    if (!feed) return;
-
-    if (!messages.length) {
-      feed.innerHTML = `
-        <div class="ai-chat-welcome">
+    if (!messages || !messages.length) {
+      return `
+        <div class="ai-chat-welcome${compact ? ' compact' : ''}">
           <div class="ai-chat-welcome-icon" aria-hidden="true">🤖</div>
           <h3 class="ai-chat-welcome-title">Xin chào! Tôi là Trợ lý Tài chính FiNote</h3>
-          <p class="text-muted">Mọi câu trả lời đều trích xuất trực tiếp từ dữ liệu thu/chi, ngân sách và mục tiêu tiết kiệm của bạn. Chọn một câu hỏi gợi ý phía trên hoặc nhập nội dung bên dưới.</p>
+          <p class="text-muted">Mọi câu trả lời đều trích xuất trực tiếp từ dữ liệu thu/chi, ngân sách và mục tiêu tiết kiệm của bạn.${compact ? ' Bạn có thể mở rộng sang trang AI Assistant để xem lịch sử đầy đủ.' : ' Chọn một câu hỏi gợi ý phía trên hoặc nhập nội dung bên dưới.'}</p>
         </div>
       `;
-      return;
     }
 
-    feed.innerHTML = messages.map(m => {
+    return messages.map(m => {
       if (m.role === 'user') {
         return `
           <div class="ai-msg-row user">
@@ -701,26 +741,25 @@
         </div>
       `;
     }).join('');
-    feed.scrollTop = feed.scrollHeight;
   }
 
-  async function sendAssistantQuestion(questionText) {
-    if (s3State.sendingChat) return;
-    const input = document.getElementById('aiChatInput');
-    const sendBtn = document.getElementById('btnSendAiChat');
-    const feed = document.getElementById('aiChatFeed');
-    const text = String(questionText || (input ? input.value : '')).trim();
-    if (!text) return;
-
-    s3State.sendingChat = true;
-    if (input) input.value = '';
-    if (sendBtn) {
-      sendBtn.disabled = true;
-      sendBtn.textContent = 'Đang phân tích...';
+  function renderChatMessages(messages) {
+    s3State.currentMessages = Array.isArray(messages) ? messages : [];
+    const mainFeed = document.getElementById('aiChatFeed');
+    const floatFeed = document.getElementById('aiFloatFeed');
+    if (mainFeed) {
+      mainFeed.innerHTML = buildChatMessagesHtml(s3State.currentMessages, false);
+      mainFeed.scrollTop = mainFeed.scrollHeight;
     }
+    if (floatFeed) {
+      floatFeed.innerHTML = buildChatMessagesHtml(s3State.currentMessages, true);
+      floatFeed.scrollTop = floatFeed.scrollHeight;
+    }
+  }
 
-    // Optimistic append user bubble + typing dots indicator (remove any stale error cards first)
-    if (feed) {
+  function appendOptimisticNodesToFeeds(text) {
+    [document.getElementById('aiChatFeed'), document.getElementById('aiFloatFeed')].forEach(feed => {
+      if (!feed) return;
       feed.querySelector('.ai-chat-welcome, .ai-chat-empty')?.remove();
       feed.querySelectorAll('.ai-msg-row.error').forEach(el => el.remove());
 
@@ -739,7 +778,40 @@
         </div>`;
       feed.appendChild(loadNode);
       feed.scrollTop = feed.scrollHeight;
+    });
+  }
+
+  async function sendAssistantQuestion(questionText, source = 'main') {
+    if (s3State.sendingChat) return;
+    const mainInput = document.getElementById('aiChatInput');
+    const floatInput = document.getElementById('aiFloatInput');
+    const activeInput = source === 'float' ? floatInput : mainInput;
+    const sendBtns = [document.getElementById('btnSendAiChat'), document.getElementById('btnSendAiFloat')].filter(Boolean);
+    const chipBtns = Array.from(document.querySelectorAll('.ai-prompt-chip, .ai-float-prompt-chip'));
+
+    const rawText = questionText !== undefined
+      ? String(questionText || '')
+      : String(activeInput ? activeInput.value : '');
+    const text = rawText.trim();
+    if (!text) {
+      if (questionText === undefined) {
+        C().showToast('Vui lòng nhập câu hỏi cho Trợ lý AI.', true);
+        if (activeInput) activeInput.focus();
+      }
+      return;
     }
+
+    s3State.sendingChat = true;
+    if (source === 'float' && floatInput) floatInput.value = '';
+    else if (mainInput) mainInput.value = '';
+    sendBtns.forEach(btn => {
+      btn.disabled = true;
+      btn.dataset.origLabel = btn.textContent;
+      btn.textContent = btn.id === 'btnSendAiFloat' ? '...' : 'Đang phân tích...';
+    });
+    chipBtns.forEach(btn => { btn.disabled = true; });
+
+    appendOptimisticNodesToFeeds(text);
 
     try {
       const reply = await C().apiRequest('/api/ai/assistant/chat', {
@@ -753,8 +825,9 @@
       s3State.conversationId = reply.conversationId;
       await renderAssistantView();
     } catch (err) {
-      feed?.querySelector('.ai-loading-row')?.remove();
-      if (feed) {
+      [document.getElementById('aiChatFeed'), document.getElementById('aiFloatFeed')].forEach(feed => {
+        if (!feed) return;
+        feed.querySelector('.ai-loading-row')?.remove();
         const errNode = document.createElement('div');
         errNode.className = 'ai-msg-row assistant error';
         errNode.innerHTML = `<div class="ai-avatar-pill assistant" aria-hidden="true">🤖</div>
@@ -771,15 +844,16 @@
           </div>`;
         feed.appendChild(errNode);
         feed.scrollTop = feed.scrollHeight;
-      }
+      });
       C().showToast(err.message, true);
     } finally {
       s3State.sendingChat = false;
-      if (sendBtn) {
-        sendBtn.disabled = false;
-        sendBtn.textContent = 'Gửi câu hỏi';
-      }
-      if (input) input.focus();
+      sendBtns.forEach(btn => {
+        btn.disabled = false;
+        btn.textContent = btn.dataset.origLabel || (btn.id === 'btnSendAiFloat' ? 'Gửi' : 'Gửi câu hỏi');
+      });
+      chipBtns.forEach(btn => { btn.disabled = false; });
+      if (activeInput) activeInput.focus();
     }
   }
 
@@ -796,9 +870,12 @@
       });
       C().showToast(nextStatus === 'read' ? 'Đã đánh dấu đã đọc.' : (nextStatus === 'dismissed' ? 'Đã bỏ qua cảnh báo.' : 'Đã mở lại cảnh báo.'));
       if (C().state.activeView === 'dashboard') {
-        renderDashboardAiWidgets(C().state.currentMonth);
+        await renderDashboardAiWidgets(C().state.currentMonth);
       } else if (C().state.activeView === 'ai-insights') {
-        renderInsightsView();
+        await renderInsightsView();
+      }
+      if (C().updateHeaderNotifications) {
+        await C().updateHeaderNotifications(null, null, C().state.currentMonth || C().getCurrentMonthStr());
       }
     } catch (err) {
       C().showToast(err.message, true);
@@ -838,8 +915,14 @@
       renderInsightsView();
     });
 
-    document.getElementById('btnRefreshAiInsights')?.addEventListener('click', renderInsightsView);
-    document.getElementById('btnScanAnomalies')?.addEventListener('click', renderInsightsView);
+    const refreshAllInsightsAndBell = async () => {
+      await renderInsightsView();
+      if (C().updateHeaderNotifications) {
+        await C().updateHeaderNotifications(null, null, C().state.currentMonth || C().getCurrentMonthStr());
+      }
+    };
+    document.getElementById('btnRefreshAiInsights')?.addEventListener('click', refreshAllInsightsAndBell);
+    document.getElementById('btnScanAnomalies')?.addEventListener('click', refreshAllInsightsAndBell);
     document.getElementById('btnGoAiAssistantFromInsights')?.addEventListener('click', () => C().switchView('ai-assistant'));
 
     // Assistant Chat Listeners (IME-safe Enter per modern-web-guidance)
@@ -873,7 +956,7 @@
       }
     });
 
-    document.getElementById('btnNewAiChat')?.addEventListener('click', async () => {
+    async function createNewConversation(source = 'main') {
       try {
         const res = await C().apiRequest('/api/ai/assistant/conversations', {
           method: 'POST',
@@ -881,11 +964,95 @@
         });
         if (res.conversation && res.conversation.id) {
           s3State.conversationId = res.conversation.id;
+          s3State.convSearchQuery = '';
+          const searchInput = document.getElementById('aiConvSearchInput');
+          if (searchInput) searchInput.value = '';
           await renderAssistantView(res.conversation.id);
-          document.getElementById('aiChatInput')?.focus();
+          const focusTarget = source === 'float'
+            ? document.getElementById('aiFloatInput')
+            : document.getElementById('aiChatInput');
+          focusTarget?.focus();
         }
       } catch (err) {
         C().showToast('Không thể tạo cuộc trò chuyện mới: ' + err.message, true);
+      }
+    }
+
+    document.getElementById('btnNewAiChat')?.addEventListener('click', () => createNewConversation('main'));
+    document.getElementById('btnAiFloatNewChat')?.addEventListener('click', () => createNewConversation('float'));
+
+    document.getElementById('aiConvSearchInput')?.addEventListener('input', (e) => {
+      s3State.convSearchQuery = e.target.value || '';
+      renderConversationList(s3State.conversations);
+    });
+
+    // Floating Hybrid AI Bubble Controls
+    async function openFloatingPanel() {
+      const panel = document.getElementById('aiFloatingPanel');
+      const launcher = document.getElementById('aiFloatingBtn');
+      if (!panel || !launcher) return;
+      s3State.floatingOpen = true;
+      panel.hidden = false;
+      launcher.setAttribute('aria-expanded', 'true');
+      await renderAssistantView();
+      document.getElementById('aiFloatInput')?.focus();
+    }
+
+    function closeFloatingPanel({ restoreFocus = false } = {}) {
+      const panel = document.getElementById('aiFloatingPanel');
+      const launcher = document.getElementById('aiFloatingBtn');
+      if (panel) panel.hidden = true;
+      if (launcher) {
+        launcher.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && !launcher.closest('[hidden]')) launcher.focus();
+      }
+      s3State.floatingOpen = false;
+    }
+
+    document.getElementById('aiFloatingBtn')?.addEventListener('click', () => {
+      if (s3State.floatingOpen) closeFloatingPanel({ restoreFocus: false });
+      else openFloatingPanel();
+    });
+    document.getElementById('btnAiFloatMinimize')?.addEventListener('click', () => closeFloatingPanel({ restoreFocus: true }));
+    document.getElementById('btnAiFloatClose')?.addEventListener('click', () => closeFloatingPanel({ restoreFocus: true }));
+    document.getElementById('btnAiFloatExpand')?.addEventListener('click', () => {
+      const activeConv = s3State.conversationId;
+      closeFloatingPanel({ restoreFocus: false });
+      s3State.conversationId = activeConv;
+      C().switchView('ai-assistant');
+    });
+
+    const aiFloatInputEl = document.getElementById('aiFloatInput');
+    if (aiFloatInputEl) {
+      aiFloatInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) {
+          e.preventDefault();
+        }
+      });
+    }
+    document.getElementById('aiFloatForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendAssistantQuestion(undefined, 'float');
+    });
+    document.getElementById('aiFloatPrompts')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('.ai-float-prompt-chip');
+      if (chip) sendAssistantQuestion(chip.dataset.prompt, 'float');
+    });
+    document.getElementById('aiFloatFeed')?.addEventListener('click', (e) => {
+      const navBtn = e.target.closest('[data-ai-nav]');
+      if (navBtn) {
+        closeFloatingPanel({ restoreFocus: false });
+        C().switchView(navBtn.dataset.aiNav);
+        return;
+      }
+      const retryBtn = e.target.closest('.btn-ai-retry');
+      if (retryBtn && retryBtn.dataset.retryQuestion) {
+        sendAssistantQuestion(retryBtn.dataset.retryQuestion, 'float');
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && s3State.floatingOpen) {
+        closeFloatingPanel({ restoreFocus: true });
       }
     });
 
@@ -957,6 +1124,21 @@
     });
   }
 
+  function onViewChange(viewName) {
+    const floatRoot = document.getElementById('aiFloatingRoot');
+    const floatPanel = document.getElementById('aiFloatingPanel');
+    const launcher = document.getElementById('aiFloatingBtn');
+    const onFullAssistant = viewName === 'ai-assistant';
+    if (floatRoot) {
+      floatRoot.hidden = onFullAssistant;
+    }
+    if (onFullAssistant) {
+      s3State.floatingOpen = false;
+      if (floatPanel) floatPanel.hidden = true;
+      if (launcher) launcher.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   function setActiveConversationId(id) {
     s3State.conversationId = id ? Number(id) : null;
   }
@@ -964,9 +1146,17 @@
   function resetSessionState() {
     s3State.conversationId = null;
     s3State.conversations = [];
-    const feed = document.getElementById('aiChatFeed');
+    s3State.currentMessages = [];
+    s3State.convSearchQuery = '';
+    s3State.floatingOpen = false;
+    const searchInput = document.getElementById('aiConvSearchInput');
+    if (searchInput) searchInput.value = '';
+    const floatPanel = document.getElementById('aiFloatingPanel');
+    const launcher = document.getElementById('aiFloatingBtn');
+    if (floatPanel) floatPanel.hidden = true;
+    if (launcher) launcher.setAttribute('aria-expanded', 'false');
+    renderChatMessages([]);
     const listEl = document.getElementById('aiConversationList');
-    if (feed) renderChatMessages([]);
     if (listEl) listEl.innerHTML = '';
   }
 
@@ -988,6 +1178,7 @@
     renderAssistantView,
     setActiveConversationId,
     resetSessionState,
+    onViewChange,
     onThemeChange
   };
 })();

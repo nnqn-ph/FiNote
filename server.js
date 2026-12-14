@@ -838,8 +838,12 @@ app.use('/api/ai', createAiRouter({
 app.get('/api/export/csv', requireAuth, (req, res) => {
   const csv = importExportService.buildCsvExport(req.userId, req.query);
   const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `finote_export_${stamp}.csv`;
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename=finote_export_${stamp}.csv`);
+  res.setHeader('X-Suggested-Filename', filename);
+  if (req.query.mode !== 'blob') {
+    res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
+  }
   return res.send(csv);
 });
 

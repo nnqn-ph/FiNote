@@ -334,13 +334,32 @@ function clearAuthSession() {
   sessionStorage.removeItem('finote_user_id');
   localStorage.removeItem('finote_user_id');
   state.currentUser = null;
+  state.activeView = 'dashboard';
   state.loadedTransactions = [];
   state.txTotalCount = 0;
+  state.txHasMore = false;
+  state.categories = [];
+  state.lastActiveGoalsPreview = [];
   state.currentMonth = getCurrentMonthStr();
+  state.fromDate = '';
+  state.toDate = '';
   state.currentCategoryFilter = 'all';
   state.currentTypeFilter = 'all';
   state.currentSort = 'date_desc';
   state.searchQuery = '';
+  state.editTargetId = null;
+  state.deleteTargetId = null;
+  state.lastAiSuggestion = null;
+  clearTimeout(state.prefSyncTimer);
+  if (state.dashboardChart) { try { state.dashboardChart.destroy(); } catch {} state.dashboardChart = null; }
+  if (state.reportsChart) { try { state.reportsChart.destroy(); } catch {} state.reportsChart = null; }
+  const bellDot = document.getElementById('bellBadgeDot');
+  if (bellDot) { bellDot.textContent = ''; bellDot.hidden = true; bellDot.style.display = 'none'; }
+  const notifList = document.getElementById('headerNotificationList');
+  if (notifList) notifList.innerHTML = '';
+  if (window.Stage2 && typeof window.Stage2.resetSessionState === 'function') {
+    window.Stage2.resetSessionState();
+  }
   if (window.Stage3AI && typeof window.Stage3AI.resetSessionState === 'function') {
     window.Stage3AI.resetSessionState();
   }
@@ -667,7 +686,7 @@ function showAppScreen() {
 
 function switchView(viewName, persist = true) {
   state.activeView = viewName;
-  closeMobileDrawer({ restoreFocus: false });
+  closeMobileDrawer({ restoreFocus: true });
 
   document.querySelectorAll('.sidebar-nav-btn').forEach(btn => {
     const isActive = btn.dataset.view === viewName;
@@ -714,6 +733,9 @@ function switchView(viewName, persist = true) {
     renderReports();
   }
 
+  if (window.Stage3AI && typeof window.Stage3AI.onViewChange === 'function') {
+    window.Stage3AI.onViewChange(viewName);
+  }
   if (persist) {
     saveUserPreferences({ lastView: viewName });
   }
@@ -743,6 +765,8 @@ async function loadCategories() {
     const data = await apiRequest('/api/categories');
     state.categories = data.categories || [];
     populateTransactionCategoryFilter();
+    const txCatSel = document.getElementById('txModalCategory');
+    populateCategoryDropdown(txCatSel ? txCatSel.value : null, modalActiveType);
   } catch (err) {
     console.error('Error loading categories:', err);
   }
@@ -753,6 +777,7 @@ function populateTransactionCategoryFilter() {
   if (!filterSelect) return;
   const prev = state.currentCategoryFilter || 'all';
   filterSelect.innerHTML = '<option value="all">Danh mục: Tất cả</option>';
+  let matchedPrev = prev === 'all';
   state.categories.forEach(cat => {
     const opt = document.createElement('option');
     opt.value = cat.name;
@@ -760,9 +785,14 @@ function populateTransactionCategoryFilter() {
     opt.textContent = `${meta.emoji} ${cat.name} (${cat.type === 'income' ? 'Thu' : 'Chi'})`;
     if (cat.name.toLowerCase() === prev.toLowerCase()) {
       opt.selected = true;
+      matchedPrev = true;
     }
     filterSelect.appendChild(opt);
   });
+  if (!matchedPrev) {
+    state.currentCategoryFilter = 'all';
+    filterSelect.value = 'all';
+  }
 }
 
 function populateCategoryDropdown(selectedCat = null, filterType = modalActiveType) {
@@ -872,11 +902,46 @@ async function renderDashboard() {
   }
 }
 
-async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
+function toHeaderBudgetAlert(source) {
+  if (!source) return null;
+  if (source.monthlyBudget && typeof source.monthlyBudget === 'object') {
+    const mb = source.monthlyBudget;
+    const limit = Number(mb.limitAmount) || 0;
+    const spent = Number(mb.spentAmount) || 0;
+    return {
+      monthlyBudget: limit,
+      monthExpense: spent,
+      overBudget: limit > 0 && spent > limit,
+      usagePercent: Number(mb.percent) || 0,
+      alerts: Array.isArray(source.alerts) ? source.alerts : []
+    };
+  }
+  return source;
+}
+
+async function updateHeaderNotifications(budgetAlert, activeGoalsPreview, targetMonth = null) {
   const badge = document.getElementById('bellBadgeDot');
   const listEl = document.getElementById('headerNotificationList');
   const markAllBtn = document.getElementById('btnMarkAllNotifsRead');
   if (!listEl) return;
+
+  const notifMonth = targetMonth || state.currentMonth || getCurrentMonthStr();
+  let resolvedBudget = toHeaderBudgetAlert(budgetAlert);
+  if (!resolvedBudget) {
+    try {
+      const overview = await apiRequest(`/api/budgets?month=${encodeURIComponent(notifMonth)}`);
+      resolvedBudget = toHeaderBudgetAlert(overview);
+    } catch {
+      resolvedBudget = null;
+    }
+  }
+
+  if (Array.isArray(activeGoalsPreview)) {
+    state.lastActiveGoalsPreview = activeGoalsPreview;
+  }
+  const resolvedGoals = Array.isArray(activeGoalsPreview)
+    ? activeGoalsPreview
+    : (state.lastActiveGoalsPreview || []);
 
   const groups = {
     budget: [],
@@ -884,8 +949,8 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
     anomalies: []
   };
 
-  if (budgetAlert && Array.isArray(budgetAlert.alerts) && budgetAlert.alerts.length > 0) {
-    budgetAlert.alerts.forEach(a => {
+  if (resolvedBudget && Array.isArray(resolvedBudget.alerts) && resolvedBudget.alerts.length > 0) {
+    resolvedBudget.alerts.forEach(a => {
       const pct = Number(a.usage_percent || 0);
       const isRead = a.is_read === true || a.is_read === 1;
       groups.budget.push({
@@ -897,23 +962,23 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
         navView: 'budgets'
       });
     });
-  } else if (budgetAlert && budgetAlert.monthlyBudget > 0) {
-    if (budgetAlert.overBudget) {
+  } else if (resolvedBudget && resolvedBudget.monthlyBudget > 0) {
+    if (resolvedBudget.overBudget) {
       groups.budget.push({
         kind: 'budget',
         id: 'budget-global',
         warn: true,
         unread: true,
-        text: `Chi tiêu ${formatMonthLabel(state.currentMonth)} (${formatMoney(budgetAlert.monthExpense)}) đã vượt hạn mức ${formatMoney(budgetAlert.monthlyBudget)} (${budgetAlert.usagePercent}%).`,
+        text: `Chi tiêu ${formatMonthLabel(notifMonth)} (${formatMoney(resolvedBudget.monthExpense)}) đã vượt hạn mức ${formatMoney(resolvedBudget.monthlyBudget)} (${resolvedBudget.usagePercent}%).`,
         navView: 'budgets'
       });
-    } else if (budgetAlert.usagePercent >= 80) {
+    } else if (resolvedBudget.usagePercent >= 80) {
       groups.budget.push({
         kind: 'budget',
         id: 'budget-global',
         warn: true,
         unread: true,
-        text: `Chi tiêu đã đạt ${budgetAlert.usagePercent}% hạn mức tháng (${formatMoney(budgetAlert.monthlyBudget)}).`,
+        text: `Chi tiêu đã đạt ${resolvedBudget.usagePercent}% hạn mức tháng (${formatMoney(resolvedBudget.monthlyBudget)}).`,
         navView: 'budgets'
       });
     } else {
@@ -922,14 +987,14 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
         id: 'budget-global-ok',
         warn: false,
         unread: false,
-        text: `Ngân sách ${formatMonthLabel(state.currentMonth)} đang ổn định (đã dùng ${budgetAlert.usagePercent}% hạn mức).`,
+        text: `Ngân sách ${formatMonthLabel(notifMonth)} đang ổn định (đã dùng ${resolvedBudget.usagePercent}% hạn mức).`,
         navView: 'budgets'
       });
     }
   }
 
-  if (Array.isArray(activeGoalsPreview) && activeGoalsPreview.length > 0) {
-    activeGoalsPreview.slice(0, 3).forEach(g => {
+  if (Array.isArray(resolvedGoals) && resolvedGoals.length > 0) {
+    resolvedGoals.slice(0, 3).forEach(g => {
       const target = Number(g.target_amount || 0);
       const saved = Number(g.saved_amount || 0);
       const pct = g.progress_percent != null
@@ -949,15 +1014,15 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
   }
 
   try {
-    const anom = await apiRequest(`/api/ai/anomalies?month=${encodeURIComponent(state.currentMonth)}&status=unread`);
+    const anom = await apiRequest(`/api/ai/anomalies?month=${encodeURIComponent(notifMonth)}&status=unread`);
     if (anom.alerts && anom.alerts.length > 0) {
       anom.alerts.slice(0, 5).forEach(al => {
         groups.anomalies.push({
           kind: 'anomaly',
           id: al.id,
-          warn: al.severity === 'high' || al.severity === 'warning',
+          warn: al.anomaly_type === 'value_outlier' || al.anomaly_type === 'budget_risk' || Number(al.deviation_percent) >= 50,
           unread: true,
-          text: `${al.title}: ${al.message}`,
+          text: al.reason ? `${al.title}: ${al.reason}` : al.title,
           navView: 'ai-insights'
         });
       });
@@ -983,6 +1048,7 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
 
   if (markAllBtn) {
     markAllBtn.hidden = unreadCount === 0;
+    markAllBtn.style.display = unreadCount > 0 ? 'inline-block' : 'none';
   }
 
   if (allItems.length === 0) {
@@ -1024,12 +1090,27 @@ async function updateHeaderNotifications(budgetAlert, activeGoalsPreview) {
     renderGroup('Cảnh báo bất thường AI', groups.anomalies);
 }
 
+async function refreshNotificationsAfterRead() {
+  const month = state.currentMonth || getCurrentMonthStr();
+  if (state.activeView === 'dashboard') {
+    await renderDashboard();
+  } else {
+    if (state.activeView === 'budgets' && window.Stage2) {
+      await window.Stage2.renderBudgets();
+    } else if (state.activeView === 'ai-insights' && window.Stage3AI) {
+      await window.Stage3AI.renderInsightsView();
+    }
+    await updateHeaderNotifications(null, null, month);
+  }
+}
+
 async function markAllHeaderNotificationsRead() {
   try {
+    const month = state.currentMonth || getCurrentMonthStr();
     const calls = [
       apiRequest('/api/budgets/alerts/read', {
         method: 'POST',
-        body: JSON.stringify({ month: state.currentMonth })
+        body: JSON.stringify({ month })
       }).catch(() => {})
     ];
     document.querySelectorAll('#headerNotificationList [data-notif-read-anomaly]').forEach(btn => {
@@ -1043,11 +1124,7 @@ async function markAllHeaderNotificationsRead() {
     });
     await Promise.all(calls);
     showToast('Đã đánh dấu tất cả thông báo là đã đọc.');
-    if (state.activeView === 'dashboard') {
-      await renderDashboard();
-    } else {
-      await updateHeaderNotifications(null, null);
-    }
+    await refreshNotificationsAfterRead();
   } catch (err) {
     showToast('Lỗi cập nhật thông báo: ' + err.message, true);
   }
@@ -1197,6 +1274,7 @@ async function renderTransactions(resetPage = true) {
     ? `Giao dịch (${state.fromDate ? formatDateDisplay(state.fromDate) : '...'} → ${state.toDate ? formatDateDisplay(state.toDate) : '...'})`
     : `Danh sách giao dịch ${formatMonthLabel(state.currentMonth).toLowerCase()}`;
 
+  const reqSeq = (state.txFetchSeq = (state.txFetchSeq || 0) + 1);
   if (resetPage) {
     state.loadedTransactions = [];
     container.innerHTML = '<p class="loading-text">Đang tải danh sách giao dịch...</p>';
@@ -1206,11 +1284,15 @@ async function renderTransactions(resetPage = true) {
   try {
     const offset = resetPage ? 0 : state.loadedTransactions.length;
     const data = await apiRequest(`/api/transactions?${buildTransactionsQuery(offset)}`);
+    if (reqSeq !== state.txFetchSeq) return;
 
+    const incoming = data.transactions || [];
     if (resetPage) {
-      state.loadedTransactions = data.transactions || [];
+      state.loadedTransactions = incoming;
     } else {
-      state.loadedTransactions = state.loadedTransactions.concat(data.transactions || []);
+      const seenIds = new Set(state.loadedTransactions.map(item => item.id));
+      const uniqueNext = incoming.filter(item => !seenIds.has(item.id));
+      state.loadedTransactions = state.loadedTransactions.concat(uniqueNext);
     }
 
     state.txTotalCount = data.totalCount || 0;
@@ -1602,6 +1684,12 @@ function setModalType(type, selectedCat = null) {
   btnInc.classList.toggle('active', type === 'income');
   btnInc.setAttribute('aria-pressed', type === 'income' ? 'true' : 'false');
 
+  if (!selectedCat) {
+    state.lastAiSuggestion = null;
+    const wrap = document.getElementById('aiSuggestWrap');
+    if (wrap) wrap.style.display = 'none';
+  }
+
   populateCategoryDropdown(selectedCat, type);
   if (!selectedCat && document.getElementById('txModalDesc')?.value.trim().length >= 2) {
     handleDescriptionInput();
@@ -1766,13 +1854,15 @@ async function handleSaveTransaction(e) {
     note
   };
 
+  const isEdit = Boolean(state.editTargetId);
   await runLocked('saveTx', submitBtn, async () => {
     try {
-      if (state.editTargetId) {
+      if (isEdit) {
         await apiRequest(`/api/transactions/${state.editTargetId}`, {
           method: 'PUT',
           body: JSON.stringify(payload)
         });
+        state.editTargetId = null;
         showToast('Cập nhật giao dịch thành công!');
       } else {
         await apiRequest('/api/transactions', {
@@ -1784,7 +1874,7 @@ async function handleSaveTransaction(e) {
         // Record AI classification feedback for continual personalization
         const aiSug = state.lastAiSuggestion;
         if (aiSug && aiSug.description) {
-          apiRequest('/api/ai/classify/feedback', {
+          await apiRequest('/api/ai/classify/feedback', {
             method: 'POST',
             body: JSON.stringify({
               description,
@@ -1800,19 +1890,24 @@ async function handleSaveTransaction(e) {
 
       closeDialog('addTransactionModal');
 
-      // Keep Dashboard/Transactions synchronized to the saved transaction's month if not filtering by range
+      // When adding a new transaction, jump to its month; when editing an existing one, stay on the current viewing month so moved items disappear cleanly from it
       const txMonth = date.slice(0, 7);
-      if (!state.fromDate && !state.toDate) {
+      if (!isEdit && !state.fromDate && !state.toDate) {
         state.currentMonth = txMonth;
       }
 
       await loadCategories();
       if (state.activeView === 'dashboard') {
         renderDashboard();
-      } else if (state.activeView === 'transactions') {
-        renderTransactions(true);
-      } else if (state.activeView === 'reports') {
-        renderReports();
+      } else {
+        if (state.activeView === 'transactions') {
+          renderTransactions(true);
+        } else if (state.activeView === 'budgets' && window.Stage2) {
+          window.Stage2.renderBudgets();
+        } else if (state.activeView === 'reports') {
+          renderReports();
+        }
+        updateHeaderNotifications(null, null, state.currentMonth);
       }
     } catch (err) {
       showToast(err.message, true);
@@ -1839,10 +1934,15 @@ async function handleConfirmDelete() {
       await loadCategories();
       if (state.activeView === 'dashboard') {
         renderDashboard();
-      } else if (state.activeView === 'transactions') {
-        renderTransactions(true);
-      } else if (state.activeView === 'reports') {
-        renderReports();
+      } else {
+        if (state.activeView === 'transactions') {
+          renderTransactions(true);
+        } else if (state.activeView === 'budgets' && window.Stage2) {
+          window.Stage2.renderBudgets();
+        } else if (state.activeView === 'reports') {
+          renderReports();
+        }
+        updateHeaderNotifications(null, null, state.currentMonth);
       }
     } catch (err) {
       showToast('Lỗi xóa giao dịch: ' + err.message, true);
@@ -1948,13 +2048,13 @@ function setupEventListeners() {
       const readBudget = e.target.closest('[data-notif-read-budget]');
       if (readBudget) {
         try {
+          const month = state.currentMonth || getCurrentMonthStr();
           await apiRequest('/api/budgets/alerts/read', {
             method: 'POST',
-            body: JSON.stringify({ month: state.currentMonth })
+            body: JSON.stringify({ month })
           });
           showToast('Đã đánh dấu cảnh báo ngân sách là đã đọc.');
-          if (state.activeView === 'dashboard') await renderDashboard();
-          else await updateHeaderNotifications(null, null);
+          await refreshNotificationsAfterRead();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -1968,8 +2068,7 @@ function setupEventListeners() {
             body: JSON.stringify({ status: 'read' })
           });
           showToast('Đã đánh dấu cảnh báo là đã đọc.');
-          if (state.activeView === 'dashboard') await renderDashboard();
-          else await updateHeaderNotifications(null, null);
+          await refreshNotificationsAfterRead();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2050,7 +2149,8 @@ function setupEventListeners() {
   document.getElementById('btnConfirmDelete').addEventListener('click', handleConfirmDelete);
 
   // Load More Pagination Button
-  document.getElementById('btnLoadMoreTx').addEventListener('click', () => renderTransactions(false));
+  const btnLoadMore = document.getElementById('btnLoadMoreTx');
+  btnLoadMore.addEventListener('click', () => runLocked('loadMoreTx', btnLoadMore, () => renderTransactions(false), 'Đang tải thêm...'));
 
   // Transactions Filters
   const persistTxFilters = () => saveUserPreferences({
@@ -2169,13 +2269,17 @@ function setupEventListeners() {
   avatarInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast('Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WebP).', true);
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      showToast('Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WebP, GIF).', true);
+      avatarInput.value = '';
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
+      img.onerror = () => {
+        showToast('Không thể đọc tệp hình ảnh. Vui lòng thử ảnh khác.', true);
+      };
       img.onload = () => {
         const maxDim = 200;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -2185,6 +2289,10 @@ function setupEventListeners() {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const compressed = canvas.toDataURL('image/jpeg', 0.85);
+        if (compressed.length > 750_000) {
+          showToast('Ảnh đại diện sau nén vượt quá 500KB. Vui lòng chọn ảnh nhỏ hơn.', true);
+          return;
+        }
         state.pendingAvatarDataUrl = compressed;
         renderAvatarInto(document.getElementById('profileAvatarPreview'), { avatar: compressed });
         btnAvatarRemove.style.display = 'inline-block';
@@ -2333,6 +2441,7 @@ function setupEventListeners() {
         });
         state.currentUser = res.user;
         updateModalCurrencyLabel();
+        renderProfile();
         showToast(`Đã lưu thiết lập! Đơn vị tiền tệ: ${currency}`);
       } catch (err) {
         showToast(err.message, true);
@@ -2343,8 +2452,8 @@ function setupEventListeners() {
   document.getElementById('settingsCurrencySelect').addEventListener('change', (e) => {
     const newCurr = e.target.value;
     const rate = EXCHANGE_RATES[newCurr] || 1;
-    const baseBudget = state.currentUser?.monthly_budget || 5000000;
-    const displayBudget = (newCurr === 'USD' || newCurr === 'EUR') ? Math.round(baseBudget / rate) : baseBudget;
+    const baseBudget = state.currentUser?.monthly_budget ?? 5000000;
+    const displayBudget = (newCurr === 'USD' || newCurr === 'EUR') ? Math.round((baseBudget / rate) * 100) / 100 : baseBudget;
     document.getElementById('settingsBudgetInput').value = displayBudget;
   });
 
@@ -2751,11 +2860,15 @@ async function handleSaveCategory(e) {
 
   await runLocked('saveCat', submitBtn, async () => {
     try {
+      const oldCat = editId ? state.categories.find(c => String(c.id) === String(editId)) : null;
       if (editId) {
         const res = await apiRequest(`/api/categories/${editId}`, {
           method: 'PUT',
           body: JSON.stringify({ name, type, icon, color })
         });
+        if (oldCat && state.currentCategoryFilter && state.currentCategoryFilter.toLowerCase() === oldCat.name.toLowerCase()) {
+          state.currentCategoryFilter = name;
+        }
         showToast(res.message || 'Đã cập nhật danh mục.');
       } else {
         const res = await apiRequest('/api/categories', {
@@ -2771,6 +2884,7 @@ async function handleSaveCategory(e) {
 
       if (state.activeView === 'transactions') renderTransactions(true);
       else if (state.activeView === 'dashboard') renderDashboard();
+      else if (state.activeView === 'recurring' && window.Stage2) window.Stage2.renderRecurring();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2799,7 +2913,11 @@ async function handleConfirmDeleteCategory() {
   const btn = document.getElementById('btnConfirmDeleteCat');
   await runLocked('deleteCat', btn, async () => {
     try {
+      const delCat = state.categories.find(c => c.id === state.deleteCatTargetId);
       const res = await apiRequest(`/api/categories/${state.deleteCatTargetId}`, { method: 'DELETE' });
+      if (delCat && state.currentCategoryFilter && state.currentCategoryFilter.toLowerCase() === delCat.name.toLowerCase()) {
+        state.currentCategoryFilter = 'all';
+      }
       showToast(res.message || 'Đã xóa danh mục thành công.');
       closeDialog('deleteCatConfirmModal');
       state.deleteCatTargetId = null;
@@ -2809,6 +2927,7 @@ async function handleConfirmDeleteCategory() {
 
       if (state.activeView === 'transactions') renderTransactions(true);
       else if (state.activeView === 'dashboard') renderDashboard();
+      else if (state.activeView === 'recurring' && window.Stage2) window.Stage2.renderRecurring();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2894,6 +3013,9 @@ window.FiNoteCore = {
   loadCategories,
   switchView,
   renderDashboard,
-  renderTransactions
+  renderTransactions,
+  updateHeaderNotifications,
+  clearAuthSession,
+  showAuthScreen
 };
 

@@ -486,7 +486,7 @@ async function previewImport(userId, { fileName, fileBase64 }) {
     throw new Error('Không nhận diện được cột tiêu đề chuẩn (cần có: Ngày, Loại, Danh mục, Mô tả, Số tiền).');
   }
 
-  const allCategories = dbHelper.db.prepare('SELECT * FROM categories').all();
+  const allCategories = dbHelper.getCategories(userId);
   const existingTxs = dbHelper.db.prepare('SELECT date, type, amount, description FROM transactions WHERE user_id = ?').all(userId);
   const existingKeys = new Set(
     existingTxs.map(t => `${t.date}|${t.type}|${Math.round(t.amount)}|${String(t.description || '').trim().toLowerCase()}`)
@@ -563,7 +563,7 @@ function commitImport(userId, rows) {
     return { error: 'Không có dòng dữ liệu nào được chọn để nhập.', status: 400 };
   }
 
-  const allCategories = dbHelper.db.prepare('SELECT * FROM categories').all();
+  const allCategories = dbHelper.getCategories(userId);
   const validated = [];
 
   for (let idx = 0; idx < rows.length; idx++) {
@@ -639,6 +639,7 @@ function commitImport(userId, rows) {
 }
 
 module.exports = {
+  sanitizeCsvCell,
   buildCsvExport,
   buildExcelExport,
   buildPdfExport,

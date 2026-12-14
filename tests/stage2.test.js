@@ -199,6 +199,23 @@ describe('FiNote Stage 2 Full-Stack Integration Tests', () => {
     assert.equal(delC2.data.goal.saved_amount, 2000000);
     assert.equal(delC2.data.balance.currentBalance, 10000000);
     assert.equal(delC2.data.balance.availableBalance, 8000000);
+
+    // Pause the goal, then add another contribution -> automatically resumes to 'active'
+    const pauseRes = await api(`/api/goals/${goalId}`, {
+      method: 'PUT',
+      body: { status: 'paused' }
+    });
+    assert.equal(pauseRes.status, 200);
+    assert.equal(pauseRes.data.goal.status, 'paused');
+
+    const cResume = await api(`/api/goals/${goalId}/contributions`, {
+      method: 'POST',
+      body: { amount: 500000, date: '2026-10-15', note: 'Tiếp tục tích lũy', linkAsExpense: false }
+    });
+    assert.equal(cResume.status, 201);
+    assert.equal(cResume.data.resumedFromPaused, true);
+    assert.equal(cResume.data.goal.status, 'active');
+    assert.equal(cResume.data.goal.saved_amount, 2500000);
   });
 
   it('3. Recurring Transactions: handles end-of-month clamping, end_date stop, pause/resume, and prevents duplicate generation', async () => {
@@ -259,14 +276,14 @@ describe('FiNote Stage 2 Full-Stack Integration Tests', () => {
     });
     assert.equal(resumed.status, 200);
     const dailyHist = await api(`/api/recurring/${dId}/executions`);
-    assert.equal(dailyHist.data.executions.length, 3); // 20, 21, 22
+    assert.deepEqual(dailyHist.data.executions.map(e => e.scheduled_date).sort(), ['2026-10-20', '2026-10-22']);
   });
 
   it('4. Reports Overview: computes period totals, savings rate, category Donut breakdown, and insights from real data', async () => {
     const rep = await api('/api/reports/overview?period=month&month=2026-10');
     assert.equal(rep.status, 200);
     assert.equal(rep.data.summary.totalIncome, 10000000);
-    assert.equal(rep.data.summary.totalExpense, 90000); // 3 * 30,000 daily recurring in 2026-10
+    assert.equal(rep.data.summary.totalExpense, 60000); // 2 * 30,000 daily recurring in 2026-10 (skipped paused day)
     assert.ok(rep.data.summary.savingsRate > 90);
     assert.equal(rep.data.categoryBreakdown.length, 1);
     assert.equal(rep.data.categoryBreakdown[0].categoryName, 'Ăn uống');

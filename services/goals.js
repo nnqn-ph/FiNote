@@ -2,7 +2,7 @@ const dbHelper = require('../database');
 const budgetsService = require('./budgets');
 const db = dbHelper.db;
 
-function recomputeGoalTotals(goalId) {
+function recomputeGoalTotals(goalId, { resumeIfPaused = false } = {}) {
   const goal = db.prepare('SELECT * FROM savings_goals WHERE id = ?').get(goalId);
   if (!goal) return null;
 
@@ -11,7 +11,8 @@ function recomputeGoalTotals(goalId) {
   let completedAt = goal.completed_at;
   let justCompleted = false;
 
-  if (goal.status !== 'cancelled' && goal.status !== 'paused') {
+  const canTransition = goal.status !== 'cancelled' && (goal.status !== 'paused' || resumeIfPaused);
+  if (canTransition) {
     if (totalSaved >= goal.target_amount) {
       if (goal.status !== 'completed') {
         justCompleted = true;
@@ -158,14 +159,19 @@ function updateGoal(userId, goalId, { name, description, targetAmount, startDate
   let finalStatus = nextStatus;
   let completedAt = existing.completed_at;
   let justCompleted = false;
+  let reopenedFromCompleted = false;
 
   if (nextStatus === 'active' && existing.saved_amount >= nextTarget) {
     finalStatus = 'completed';
-    completedAt = new Date().toISOString();
-    justCompleted = true;
+    completedAt = existing.completed_at || new Date().toISOString();
+    justCompleted = existing.status !== 'completed';
+  } else if (existing.status === 'completed' && nextStatus === 'completed' && existing.saved_amount < nextTarget) {
+    finalStatus = 'active';
+    completedAt = null;
+    reopenedFromCompleted = true;
   } else if (nextStatus === 'completed' && !completedAt) {
     completedAt = new Date().toISOString();
-    justCompleted = true;
+    justCompleted = existing.status !== 'completed';
   } else if (nextStatus !== 'completed') {
     completedAt = null;
   }
@@ -192,6 +198,7 @@ function updateGoal(userId, goalId, { name, description, targetAmount, startDate
   return {
     goal: enrichGoal(db.prepare('SELECT * FROM savings_goals WHERE id = ?').get(goalId)),
     justCompleted,
+    reopenedFromCompleted,
     balance: dbHelper.getBalanceOverview(userId)
   };
 }
@@ -220,7 +227,11 @@ function addContribution(userId, goalId, { amount, date, note, linkAsExpense, ca
   if (goal.status === 'cancelled') {
     return { error: 'Không thể đóng góp vào mục tiêu đã hủy.', status: 400 };
   }
+  if (goal.status === 'completed') {
+    return { error: 'Mục tiêu đã hoàn thành, không thể đóng góp thêm. Hãy tăng số tiền mục tiêu nếu muốn tiếp tục.', status: 400 };
+  }
 
+  const wasPaused = goal.status === 'paused';
   let linkedTxId = null;
   let resultInfo;
 
@@ -249,7 +260,7 @@ function addContribution(userId, goalId, { amount, date, note, linkAsExpense, ca
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(goalId, userId, amount, date, note || '', linkedTxId);
 
-    resultInfo = recomputeGoalTotals(goalId);
+    resultInfo = recomputeGoalTotals(goalId, { resumeIfPaused: true });
     db.exec('COMMIT');
 
     if (linkAsExpense) {
@@ -261,6 +272,7 @@ function addContribution(userId, goalId, { amount, date, note, linkAsExpense, ca
       contribution,
       goal: enrichGoal(resultInfo.goal),
       justCompleted: resultInfo.justCompleted,
+      resumedFromPaused: wasPaused && resultInfo.goal.status === 'active',
       balance: dbHelper.getBalanceOverview(userId)
     };
   } catch (err) {
