@@ -438,6 +438,9 @@
           <div class="view-header view-header-wrap">
             <h1 class="view-title">Quản lý thu / chi</h1>
             <div class="view-header-actions">
+              <button type="button" id="btnOpenReceiptScanModal" class="btn-manage-categories">
+                📷 Quét hóa đơn
+              </button>
               <button type="button" id="btnOpenImportModal" class="btn-manage-categories">
                 📥 Nhập CSV / Excel
               </button>
@@ -1788,6 +1791,147 @@
     </div>
   </dialog>
 
+  <!-- Modal Quét hóa đơn AI -->
+  <dialog id="receiptScanModal" class="modal-dialog-figma" closedby="any" aria-labelledby="receiptScanModalTitle">
+    <div class="modal-box-cat-manage receipt-modal-box">
+      <div class="cat-manage-header">
+        <div>
+          <h1 id="receiptScanModalTitle" class="modal-title-center" style="text-align: left; margin-bottom: 4px;">📷 Quét hóa đơn thông minh (AI)</h1>
+          <p style="font-size: 13px; color: var(--text-muted);">Chụp, chọn hoặc dán (Ctrl+V) ảnh hóa đơn — kiểm tra lại từng món trước khi lưu.</p>
+        </div>
+        <button type="button" class="btn-modal-close-inline" data-close-dialog="receiptScanModal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="cat-manage-body">
+        <div id="receiptScanAlert" class="receipt-alert-banner" style="display: none;" role="alert"></div>
+
+        <!-- Stage 1: Upload / Capture -->
+        <div id="receiptUploadStage">
+          <div id="receiptDropzone" class="receipt-dropzone">
+            <div class="receipt-drop-icon" aria-hidden="true">🧾</div>
+            <p class="receipt-drop-title">Kéo thả hoặc chọn ảnh hóa đơn của bạn</p>
+            <p class="receipt-drop-hint">Hỗ trợ JPG, PNG, WebP · Ảnh được nén tại trình duyệt trước khi gửi · Hỗ trợ dán ảnh (Ctrl+V)</p>
+            <input type="file" id="receiptFileInput" accept="image/jpeg,image/png,image/webp,image/*" hidden>
+            <input type="file" id="receiptCameraInput" accept="image/*" capture="environment" hidden>
+            <div class="receipt-drop-actions">
+              <button type="button" id="btnPickReceiptFile" class="btn-open-cat-form">📁 Chọn ảnh hóa đơn</button>
+              <button type="button" id="btnTakeReceiptPhoto" class="btn-manage-categories">📸 Chụp ảnh</button>
+              <button type="button" id="btnManualBatchMode" class="btn-chip-subtle">✍️ Tự nhập nhiều dòng</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stage 2: Loading -->
+        <div id="receiptLoadingStage" class="receipt-loading-stage" style="display: none;">
+          <div class="receipt-spinner" aria-hidden="true"></div>
+          <p id="receiptLoadingText" style="margin: 0; font-weight: 600; color: var(--text-dark);">Đang nén ảnh và phân tích hóa đơn bằng Gemini AI...</p>
+          <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">Quá trình này thường mất vài giây</p>
+        </div>
+
+        <!-- Stage 3: Review & Edit Workspace -->
+        <div id="receiptWorkspace" style="display: none;">
+          <div id="receiptWorkspaceGrid" class="receipt-workspace-grid">
+            <!-- Left column: Receipt Image -->
+            <div id="receiptPreviewPane" class="receipt-preview-pane">
+              <div class="receipt-preview-img-wrap">
+                <img id="receiptPreviewImg" src="" alt="Ảnh hóa đơn xem trước">
+              </div>
+              <div id="receiptImageMeta" class="receipt-image-meta"></div>
+              <div class="receipt-preview-actions">
+                <button type="button" id="btnChangeReceiptImage" class="btn-chip-subtle">🔄 Đổi ảnh</button>
+                <button type="button" id="btnRescanReceipt" class="btn-chip-subtle">✨ Quét lại</button>
+              </div>
+            </div>
+
+            <!-- Right column: Metadata & Editable Items -->
+            <div class="receipt-editor-pane">
+              <div class="receipt-meta-grid">
+                <div class="receipt-field">
+                  <label for="receiptMerchantInput">Cửa hàng / Nguồn chi</label>
+                  <input type="text" id="receiptMerchantInput" class="form-control-pill" maxlength="80" placeholder="Ví dụ: Jollibee, Co.opmart...">
+                </div>
+                <div class="receipt-field">
+                  <label for="receiptDateInput">Ngày hóa đơn</label>
+                  <input type="date" id="receiptDateInput" class="form-control-pill" required>
+                </div>
+                <div class="receipt-field">
+                  <label for="receiptCurrencySelect">Tiền trên bill</label>
+                  <select id="receiptCurrencySelect" class="form-control-pill">
+                    <option value="VND">VND (đ)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="EUR">EUR (€)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="receipt-toolbar-row">
+                <div class="receipt-mode-switch" role="group" aria-label="Chế độ lưu hóa đơn">
+                  <button type="button" id="btnModeSplit" class="receipt-mode-btn active">📑 Lưu từng món</button>
+                  <button type="button" id="btnModeMerge" class="receipt-mode-btn">🧾 Gộp 1 giao dịch</button>
+                </div>
+                <div class="receipt-totals-inline">
+                  <span>Tổng bill: <strong id="receiptBillTotalVal">—</strong></span>
+                  <span>Đang chọn: <strong id="receiptItemsTotalVal">0đ</strong></span>
+                </div>
+              </div>
+
+              <div id="receiptReconcileBar" class="receipt-alert-banner" style="display: none;"></div>
+
+              <!-- Split Items Table -->
+              <div id="receiptSplitPanel">
+                <div class="receipt-table-wrap">
+                  <table class="tx-table-custom receipt-edit-table">
+                    <thead>
+                      <tr>
+                        <th>Loại</th>
+                        <th>Mô tả</th>
+                        <th>Danh mục</th>
+                        <th style="text-align: right;">Số tiền</th>
+                        <th>Ghi chú</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="receiptItemsTbody"></tbody>
+                  </table>
+                </div>
+                <div style="margin-top: 8px;">
+                  <button type="button" id="btnAddReceiptRow" class="btn-chip-subtle">+ Thêm dòng</button>
+                </div>
+              </div>
+
+              <!-- Merge Single Transaction Panel -->
+              <div id="receiptMergePanel" class="receipt-merge-panel" style="display: none;">
+                <div class="receipt-field">
+                  <label for="receiptMergeDesc">Mô tả giao dịch gộp</label>
+                  <input type="text" id="receiptMergeDesc" class="form-control-pill" maxlength="200">
+                </div>
+                <div class="receipt-field">
+                  <label for="receiptMergeCategory">Danh mục</label>
+                  <select id="receiptMergeCategory" class="form-control-pill"></select>
+                </div>
+                <div class="receipt-field">
+                  <label for="receiptMergeAmount">Tổng số tiền</label>
+                  <input type="number" id="receiptMergeAmount" class="form-control-pill" min="0.01" step="any">
+                </div>
+                <div class="receipt-field">
+                  <label for="receiptMergeNote">Ghi chú chi tiết các món</label>
+                  <input type="text" id="receiptMergeNote" class="form-control-pill" maxlength="500">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="receipt-modal-footer">
+            <span id="receiptFooterHint" class="receipt-footer-hint"></span>
+            <div class="receipt-footer-btns">
+              <button type="button" class="btn-cancel-pill" style="max-width: 110px;" data-close-dialog="receiptScanModal">Hủy</button>
+              <button type="button" id="btnSaveReceiptBatch" class="btn-open-cat-form" style="padding: 10px 22px;">✓ Lưu giao dịch</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Modal Xác nhận xóa dùng chung cho Stage 2 -->
   <dialog id="stage2DeleteModal" class="modal-dialog-figma" closedby="any" aria-labelledby="stage2DelTitle">
     <div class="confirm-delete-box">
@@ -1834,5 +1978,6 @@
   <script src="js/app.js"></script>
   <script src="js/stage2.js"></script>
   <script src="js/stage3_ai.js"></script>
+  <script src="js/receipt_scanner.js"></script>
 </body>
 </html>

@@ -23,6 +23,7 @@ const recurringService = require('./services/recurring');
 const importExportService = require('./services/importExport');
 const { createStage2Router } = require('./routes/stage2');
 const { createAiRouter } = require('./routes/ai');
+const { createReceiptRouter } = require('./routes/receipt');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -832,6 +833,12 @@ app.use('/api/ai', createAiRouter({
   requireAuth,
   isValidMonthString,
   getCurrentMonthStr
+}));
+
+// ================= RECEIPT SCANNER & BATCH TRANSACTIONS =================
+app.use('/api', createReceiptRouter({
+  requireAuth,
+  validateTransactionPayload
 }));
 
 // ================= EXPORT CSV =================
