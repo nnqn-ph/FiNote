@@ -4,6 +4,7 @@ const financialInsights = require('./ai/financial_insights');
 const forecasting = require('./ai/forecasting');
 const aiAssistant = require('./ai/ai_assistant');
 const aiProvider = require('./ai/ai_provider');
+const receiptScanner = require('./ai/receipt_scanner');
 
 /**
  * Backward-compatible classification wrapper used across legacy endpoints/tests.
@@ -39,6 +40,9 @@ module.exports = {
   createConversation: aiAssistant.createConversation,
   getConversationHistory: aiAssistant.getConversationHistory,
   clearConversationHistory: aiAssistant.clearConversationHistory,
+
+  // Module 6: Multimodal Receipt Scanner
+  scanReceiptImage: receiptScanner.scanReceiptImage,
 
   // Provider Status
   getAiProviderStatus: aiProvider.getProviderStatus
