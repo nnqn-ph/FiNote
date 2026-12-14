@@ -2011,8 +2011,6 @@ function setupEventListeners() {
     });
   });
 
-  document.getElementById('btnHeaderBack').addEventListener('click', () => switchView('dashboard'));
-
   // Header User Dropdown
   const userBadge = document.getElementById('userBadgeDropdown');
   const userMenu = document.getElementById('userDropdownMenu');
