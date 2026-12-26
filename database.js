@@ -362,7 +362,7 @@ function seedAndMigrateDatabase() {
     }
   }
 
-  // Seed default user and sample transactions only if users table is empty
+  // Seed default demo user and full 3-month sample dataset only if users table is empty
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
   if (userCount === 0) {
     const insertUser = db.prepare(`
@@ -370,11 +370,11 @@ function seedAndMigrateDatabase() {
       VALUES (?, ?, ?, ?, ?, ?)
     `);
     const result = insertUser.run(
-      'Người dùng FiNote',
-      'user@finote.vn',
-      '0987 654 321',
-      hashPassword('123456'),
-      5000000,
+      'ráng Learn demo',
+      'rlearn.finote@gmail.com',
+      '0901234567',
+      hashPassword('Demo@1234'),
+      8500000,
       'VND'
     );
     const userId = result.lastInsertRowid;
@@ -386,11 +386,6 @@ function seedAndMigrateDatabase() {
         catByName[c.name] = c.id;
       }
 
-      const insertTx = db.prepare(`
-        INSERT INTO transactions (user_id, type, amount, date, category_id, category_name, description, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
       const now = new Date();
       const curY = now.getFullYear();
       const curM = now.getMonth() + 1;
@@ -399,34 +394,209 @@ function seedAndMigrateDatabase() {
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       };
 
-      const m0 = ym(0);
-      const m1 = ym(-1);
       const m2 = ym(-2);
-      const m3 = ym(-3);
+      const m1 = ym(-1);
+      const m0 = ym(0);
+      const mNext = ym(1);
 
-      // Current month
-      insertTx.run(userId, 'expense', 125000, `${m0}-10`, catByName['Mua sắm'], 'Mua sắm', 'Quần áo', 'Mua áo sơ mi mới');
-      insertTx.run(userId, 'expense', 50000, `${m0}-10`, catByName['Ăn uống'], 'Ăn uống', 'Ăn trưa', 'Ăn bún chả với đồng nghiệp');
-      insertTx.run(userId, 'expense', 3000, `${m0}-11`, catByName['Phương tiện'], 'Phương tiện', 'Gửi xe', 'Vé xe bãi đỗ công ty');
-      insertTx.run(userId, 'expense', 250000, `${m0}-08`, catByName['Ăn uống'], 'Ăn uống', 'Ăn tối nhà hàng', 'Buffet lẩu');
-      insertTx.run(userId, 'expense', 150000, `${m0}-05`, catByName['Phương tiện'], 'Phương tiện', 'Đổ xăng', 'Xăng xe máy');
-      insertTx.run(userId, 'expense', 422000, `${m0}-02`, catByName['Mua sắm'], 'Mua sắm', 'Đồ gia dụng', 'Siêu thị cuối tuần');
-      insertTx.run(userId, 'income', 10000000, `${m0}-05`, catByName['Lương'], 'Lương', 'Lương tháng này', 'Lương công ty chuyển khoản');
-      insertTx.run(userId, 'income', 3000000, `${m0}-09`, catByName['Thưởng'], 'Thưởng', 'Thưởng dự án', 'Thưởng hoàn thành tiến độ');
+      // 1. Recurring schedules
+      const insertRec = db.prepare(`
+        INSERT INTO recurring_transactions (
+          user_id, name, type, amount, category_id, category_name, description, note,
+          frequency, anchor_day, start_date, end_date, next_run_date, last_run_date, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const recRentId = insertRec.run(
+        userId, 'Thuê phòng trọ hàng tháng', 'expense', 4000000, catByName['Nhà ở'], 'Nhà ở',
+        'Tiền thuê phòng trọ', 'Chuyển khoản chủ nhà', 'monthly', 6,
+        `${m2}-06`, null, `${mNext}-06`, `${m0}-06`, 'active'
+      ).lastInsertRowid;
+      const recNetId = insertRec.run(
+        userId, 'Cước Internet FPT', 'expense', 250000, catByName['Hóa đơn'], 'Hóa đơn',
+        'Internet FPT', 'Gói WiFi cáp quang', 'monthly', 12,
+        `${m2}-12`, null, `${mNext}-12`, `${m0}-12`, 'active'
+      ).lastInsertRowid;
+      const recSalId = insertRec.run(
+        userId, 'Lương cố định hàng tháng', 'income', 15000000, catByName['Lương'], 'Lương',
+        'Lương tháng', 'Chuyển khoản công ty', 'monthly', 5,
+        `${m2}-05`, null, `${mNext}-05`, `${m0}-05`, 'active'
+      ).lastInsertRowid;
+      insertRec.run(
+        userId, 'Gói hội viên Gym', 'expense', 350000, catByName['Giải trí'], 'Giải trí',
+        'Phí tập Gym tháng', 'Tạm nghỉ dịp thi cuối kỳ', 'monthly', 20,
+        `${m2}-20`, null, `${m0}-20`, null, 'paused'
+      );
 
-      // Previous months
-      insertTx.run(userId, 'expense', 850000, `${m1}-20`, catByName['Ăn uống'], 'Ăn uống', 'Ăn uống tháng trước', 'Tiền ăn cả tháng');
-      insertTx.run(userId, 'expense', 400000, `${m1}-15`, catByName['Mua sắm'], 'Mua sắm', 'Mua sách vở', 'Đồ dùng học tập');
-      insertTx.run(userId, 'expense', 200000, `${m1}-10`, catByName['Phương tiện'], 'Phương tiện', 'Xăng xe', 'Đi lại');
-      insertTx.run(userId, 'income', 10000000, `${m1}-25`, catByName['Lương'], 'Lương', 'Lương định kỳ', 'Lương công ty');
+      // 2. Transactions across 3 months (m2, m1, m0)
+      const insertTx = db.prepare(`
+        INSERT INTO transactions (user_id, type, amount, date, category_id, category_name, description, note, recurring_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertExec = db.prepare(`
+        INSERT INTO recurring_executions (recurring_id, user_id, scheduled_date, transaction_id, status, message)
+        VALUES (?, ?, ?, ?, 'success', 'Tạo giao dịch tự động thành công')
+      `);
 
-      insertTx.run(userId, 'expense', 1200000, `${m2}-18`, catByName['Ăn uống'], 'Ăn uống', 'Liên hoan', 'Ăn uống');
-      insertTx.run(userId, 'expense', 500000, `${m2}-12`, catByName['Mua sắm'], 'Mua sắm', 'Mua sắm quần áo', 'Mua đồ sale');
-      insertTx.run(userId, 'income', 9500000, `${m2}-25`, catByName['Lương'], 'Lương', 'Lương tháng', 'Lương');
+      const addTx = (type, amount, date, catName, desc, note = '', recId = null) => {
+        const txId = insertTx.run(userId, type, amount, date, catByName[catName], catName, desc, note, recId).lastInsertRowid;
+        if (recId) insertExec.run(recId, userId, date, txId);
+        return txId;
+      };
 
-      insertTx.run(userId, 'expense', 900000, `${m3}-20`, catByName['Ăn uống'], 'Ăn uống', 'Tiền ăn', 'Ăn uống');
-      insertTx.run(userId, 'expense', 300000, `${m3}-15`, catByName['Phương tiện'], 'Phương tiện', 'Bảo dưỡng xe', 'Thay dầu xe máy');
-      insertTx.run(userId, 'income', 9500000, `${m3}-25`, catByName['Lương'], 'Lương', 'Lương tháng', 'Lương');
+      // Month -2
+      addTx('income', 15000000, `${m2}-05`, 'Lương', 'Lương tháng 10', 'Giao dịch định kỳ: Lương cố định hàng tháng', recSalId);
+      addTx('expense', 4000000, `${m2}-06`, 'Nhà ở', 'Tiền thuê phòng T10', 'Chuyển khoản chủ nhà (Tự động định kỳ)', recRentId);
+      const txElecM2 = addTx('expense', 780000, `${m2}-10`, 'Hóa đơn', 'Tiền điện nước T10');
+      addTx('expense', 250000, `${m2}-12`, 'Hóa đơn', 'Internet FPT T10', 'Gói WiFi cáp quang (Tự động định kỳ)', recNetId);
+      addTx('expense', 135000, `${m2}-14`, 'Ăn uống', 'Cơm trưa văn phòng');
+      addTx('expense', 165000, `${m2}-18`, 'Ăn uống', 'Cà phê Highlands cùng nhóm', 'Họp nhóm đồ án');
+      addTx('income', 1500000, `${m2}-20`, 'Thưởng', 'Thưởng hoàn thành sprint', 'Dự án học kỳ');
+      const txFoodM2 = addTx('expense', 420000, `${m2}-22`, 'Ăn uống', 'Đi siêu thị thực phẩm', 'Đồ ăn cả tuần');
+      addTx('expense', 280000, `${m2}-24`, 'Phương tiện', 'Đổ xăng & gửi xe T10');
+      addTx('expense', 690000, `${m2}-26`, 'Mua sắm', 'Balo đi học & làm');
+      addTx('expense', 400000, `${m2}-28`, 'Giải trí', 'Xem phim CGV cuối tuần');
+      const txSaveM2 = addTx('expense', 1000000, `${m2}-30`, 'Tiết kiệm', 'Đóng góp mục tiêu: Quỹ dự phòng khẩn cấp', 'Trích từ thu nhập T10');
+
+      // Month -1
+      addTx('income', 15000000, `${m1}-05`, 'Lương', 'Lương tháng 11', 'Giao dịch định kỳ: Lương cố định hàng tháng', recSalId);
+      addTx('expense', 4000000, `${m1}-06`, 'Nhà ở', 'Tiền thuê phòng T11', 'Chuyển khoản chủ nhà (Tự động định kỳ)', recRentId);
+      const txElecM1 = addTx('expense', 840000, `${m1}-10`, 'Hóa đơn', 'Tiền điện nước T11');
+      addTx('expense', 250000, `${m1}-12`, 'Hóa đơn', 'Internet FPT T11', 'Gói WiFi cáp quang (Tự động định kỳ)', recNetId);
+      addTx('expense', 140000, `${m1}-13`, 'Ăn uống', 'Bún chả & trà sữa');
+      const txHotpotM1 = addTx('expense', 480000, `${m1}-16`, 'Ăn uống', 'Lẩu nướng cuối tuần');
+      addTx('income', 2200000, `${m1}-18`, 'Thu nhập khác', 'Freelance thiết kế giao diện');
+      addTx('expense', 160000, `${m1}-21`, 'Ăn uống', 'Đặt đồ ăn GrabFood');
+      const txBikeM1 = addTx('expense', 450000, `${m1}-23`, 'Phương tiện', 'Bảo dưỡng xe máy & xăng', 'Thay nhớt định kỳ');
+      addTx('expense', 980000, `${m1}-25`, 'Mua sắm', 'Áo khoác & giày đi làm');
+      addTx('expense', 450000, `${m1}-27`, 'Khác', 'Mua sách kỹ năng lập trình');
+      const txSaveM1 = addTx('expense', 1000000, `${m1}-28`, 'Tiết kiệm', 'Đóng góp mục tiêu: Quỹ dự phòng khẩn cấp', 'Hoàn thành 100% quỹ dự phòng');
+
+      // Current month (m0)
+      addTx('income', 16500000, `${m0}-05`, 'Lương', 'Lương tháng 12', 'Giao dịch định kỳ: Lương cố định hàng tháng', recSalId);
+      addTx('expense', 4000000, `${m0}-06`, 'Nhà ở', 'Tiền thuê phòng T12', 'Chuyển khoản chủ nhà (Tự động định kỳ)', recRentId);
+      addTx('expense', 120000, `${m0}-08`, 'Ăn uống', 'Cơm trưa văn phòng');
+      const txElecM0 = addTx('expense', 810000, `${m0}-10`, 'Hóa đơn', 'Tiền điện nước T12');
+      addTx('expense', 95000, `${m0}-11`, 'Ăn uống', 'Cà phê học bài');
+      addTx('expense', 250000, `${m0}-12`, 'Hóa đơn', 'Internet FPT T12', 'Gói WiFi cáp quang (Tự động định kỳ)', recNetId);
+      const txPartyM0 = addTx('expense', 1450000, `${m0}-13`, 'Ăn uống', 'Liên hoan sinh nhật nhóm', 'Tiệc tất niên sớm');
+      addTx('expense', 255000, `${m0}-14`, 'Phương tiện', 'Đổ xăng & Grab T12');
+      addTx('expense', 650000, `${m0}-14`, 'Mua sắm', 'Chuột không dây Logitech');
+
+      // 3. Monthly & Category budgets + alerts
+      const insertMBudget = db.prepare('INSERT INTO monthly_budgets (user_id, month, total_limit) VALUES (?, ?, ?)');
+      insertMBudget.run(userId, m2, 8500000);
+      insertMBudget.run(userId, m1, 8500000);
+      insertMBudget.run(userId, m0, 8500000);
+
+      const insertCBudget = db.prepare('INSERT INTO category_budgets (user_id, month, category_id, amount) VALUES (?, ?, ?, ?)');
+      insertCBudget.run(userId, m2, catByName['Ăn uống'], 1000000);
+      insertCBudget.run(userId, m2, catByName['Mua sắm'], 1000000);
+      insertCBudget.run(userId, m2, catByName['Hóa đơn'], 1200000);
+      insertCBudget.run(userId, m1, catByName['Ăn uống'], 1000000);
+      insertCBudget.run(userId, m1, catByName['Mua sắm'], 1000000);
+      insertCBudget.run(userId, m1, catByName['Hóa đơn'], 1200000);
+      insertCBudget.run(userId, m0, catByName['Ăn uống'], 1200000);
+      insertCBudget.run(userId, m0, catByName['Mua sắm'], 1200000);
+      insertCBudget.run(userId, m0, catByName['Hóa đơn'], 1200000);
+
+      const insertBAlert = db.prepare('INSERT INTO budget_alerts (user_id, month, category_id, threshold, usage_percent, is_read) VALUES (?, ?, ?, ?, ?, ?)');
+      insertBAlert.run(userId, m2, null, 80, 95.5, 1);
+      insertBAlert.run(userId, m2, catByName['Hóa đơn'], 80, 85.8, 1);
+      insertBAlert.run(userId, m1, null, 100, 102.9, 1);
+      insertBAlert.run(userId, m1, catByName['Mua sắm'], 80, 98.0, 1);
+      insertBAlert.run(userId, m1, catByName['Hóa đơn'], 80, 90.8, 1);
+      insertBAlert.run(userId, m0, null, 80, 89.8, 0);
+      insertBAlert.run(userId, m0, catByName['Ăn uống'], 100, 138.8, 0);
+      insertBAlert.run(userId, m0, catByName['Hóa đơn'], 80, 88.3, 0);
+
+      // 4. Savings goals & contributions
+      const insertGoal = db.prepare(`
+        INSERT INTO savings_goals (user_id, name, description, target_amount, saved_amount, start_date, target_date, icon, color, status, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const gLaptopId = insertGoal.run(
+        userId, 'Laptop học tập', 'Nâng cấp laptop phục vụ đồ án & lập trình', 15000000, 10500000,
+        `${m2}-01`, `${curY + 1}-04-01`, '💻', '#3b82f6', 'active', null
+      ).lastInsertRowid;
+      const gReserveId = insertGoal.run(
+        userId, 'Quỹ dự phòng khẩn cấp', 'Quỹ an toàn cá nhân 3 tháng', 5000000, 5000000,
+        `${m2}-01`, `${m0}-31`, '🛡️', '#10b981', 'completed', `${m1}-28T10:00:00.000Z`
+      ).lastInsertRowid;
+      const gTravelId = insertGoal.run(
+        userId, 'Du lịch Đà Lạt', 'Quỹ du lịch cuối năm cùng bạn bè', 6000000, 1500000,
+        `${m2}-15`, `${curY + 1}-06-01`, '✈️', '#f59e0b', 'paused', null
+      ).lastInsertRowid;
+
+      const insertContrib = db.prepare(`
+        INSERT INTO goal_contributions (goal_id, user_id, amount, date, note, linked_transaction_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      insertContrib.run(gLaptopId, userId, 4000000, `${m2}-08`, 'Trích lương tháng 10 (nội bộ)', null);
+      insertContrib.run(gLaptopId, userId, 4000000, `${m1}-08`, 'Trích lương tháng 11 (nội bộ)', null);
+      insertContrib.run(gLaptopId, userId, 2500000, `${m0}-08`, 'Trích lương tháng 12 (nội bộ)', null);
+      insertContrib.run(gReserveId, userId, 3000000, `${m2}-05`, 'Số dư khởi tạo mục tiêu', null);
+      insertContrib.run(gReserveId, userId, 1000000, `${m2}-30`, 'Góp quỹ T10 (Ghi chi Tiết kiệm)', txSaveM2);
+      insertContrib.run(gReserveId, userId, 1000000, `${m1}-28`, 'Góp hoàn thành 100% quỹ', txSaveM1);
+      insertContrib.run(gTravelId, userId, 1000000, `${m2}-15`, 'Để dành đợt 1', null);
+      insertContrib.run(gTravelId, userId, 500000, `${m1}-15`, 'Để dành đợt 2 trước khi tạm dừng', null);
+
+      // 5. Anomaly alerts
+      const insertAnomaly = db.prepare(`
+        INSERT INTO anomaly_alerts (
+          user_id, anomaly_type, fingerprint, period_key, related_category, related_transaction_id,
+          amount, baseline_amount, deviation_percent, z_score, title, reason, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txFoodM2}`, m2, 'Ăn uống', txFoodM2, 420000, 150000, 22.4, 8.09, 'Giao dịch "Đi siêu thị thực phẩm" (Ăn uống) cao bất thường', `Khoản chi 420.000đ ngày ${m2}-22 cao gấp 2.8x mức trung vị thông thường ở danh mục Ăn uống.`, 'read');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txElecM2}`, m2, 'Hóa đơn', txElecM2, 780000, 250000, 62.5, 0.95, 'Giao dịch "Tiền điện nước T10" (Hóa đơn) cao bất thường', `Khoản chi 780.000đ ngày ${m2}-10 cao gấp 3.1x mức trung vị thông thường ở danh mục Hóa đơn.`, 'read');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txHotpotM1}`, m1, 'Ăn uống', txHotpotM1, 480000, 150000, 43, 9.89, 'Giao dịch "Lẩu nướng cuối tuần" (Ăn uống) cao bất thường', `Khoản chi 480.000đ ngày ${m1}-16 cao gấp 3.2x mức trung vị thông thường ở danh mục Ăn uống.`, 'read');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txBikeM1}`, m1, 'Phương tiện', txBikeM1, 450000, 267500, 68.2, 10.32, 'Giao dịch "Bảo dưỡng xe máy & xăng" (Phương tiện) cao bất thường', `Khoản chi 450.000đ ngày ${m1}-23 cao gấp 1.7x mức trung vị ở danh mục Phương tiện.`, 'read');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txElecM1}`, m1, 'Hóa đơn', txElecM1, 840000, 250000, 79.5, 1.25, 'Giao dịch "Tiền điện nước T11" (Hóa đơn) cao bất thường', `Khoản chi 840.000đ ngày ${m1}-10 cao gấp 3.4x mức trung vị thông thường ở danh mục Hóa đơn.`, 'read');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txElecM0}`, m0, 'Hóa đơn', txElecM0, 810000, 250000, 70.9, 1.09, 'Giao dịch "Tiền điện nước T12" (Hóa đơn) cao bất thường', `Khoản chi 810.000đ ngày ${m0}-10 cao gấp 3.2x mức trung vị thông thường ở danh mục Hóa đơn.`, 'unread');
+      insertAnomaly.run(userId, 'value_outlier', `outlier:tx:${txPartyM0}`, m0, 'Ăn uống', txPartyM0, 1450000, 150000, 576.4, 38.97, 'Giao dịch "Liên hoan sinh nhật nhóm" (Ăn uống) cao bất thường', `Khoản chi 1.450.000đ ngày ${m0}-13 cao gấp 9.7x mức trung vị ở danh mục Ăn uống.`, 'unread');
+      insertAnomaly.run(userId, 'category_spike', `spike:${m0}:Ăn uống`, m0, 'Ăn uống', null, 1665000, 750000, 122, 21.57, `Chi tiêu Ăn uống tháng ${m0} tăng mạnh`, `Bạn đã chi 1.665.000đ cho Ăn uống trong tháng ${m0}, tăng 122% so với mức trung bình 2 tháng trước (750.000đ).`, 'unread');
+      insertAnomaly.run(userId, 'budget_risk', `budget:${m0}:TOTAL:80`, m0, 'Tổng ngân sách tháng', null, 7630000, 8500000, 89.8, null, `Tổng ngân sách tháng ${m0} sắp đạt giới hạn (89.8%)`, 'Bạn đã dùng 7.630.000đ trên hạn mức 8.500.000đ, chỉ còn 870.000đ.', 'unread');
+      insertAnomaly.run(userId, 'budget_risk', `budget:${m0}:cat:${catByName['Ăn uống']}:100`, m0, 'Ăn uống', null, 1665000, 1200000, 38.8, null, 'Danh mục "Ăn uống" đã vượt ngân sách', `Chi tiêu Ăn uống tháng ${m0} là 1.665.000đ / 1.200.000đ (138.8%).`, 'unread');
+      insertAnomaly.run(userId, 'budget_risk', `budget:${m0}:cat:${catByName['Hóa đơn']}:80`, m0, 'Hóa đơn', null, 1060000, 1200000, 88.3, null, 'Danh mục "Hóa đơn" sắp chạm trần ngân sách (88.3%)', 'Đã chi 1.060.000đ trong hạn mức 1.200.000đ (88.3%).', 'unread');
+
+      // 6. AI Assistant conversation history
+      const insertConv = db.prepare('INSERT INTO ai_conversations (user_id, title) VALUES (?, ?)');
+      const insertMsg = db.prepare(`
+        INSERT INTO ai_messages (conversation_id, user_id, role, content, intent, verified_metrics_json, provider)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      const conv1Id = insertConv.run(userId, 'Tháng 11 tôi chi tiêu nhiều nhất vào đâu?').lastInsertRowid;
+      insertMsg.run(conv1Id, userId, 'user', 'Tháng 11 tôi chi tiêu nhiều nhất vào đâu?', 'category_spending', null, 'user');
+      insertMsg.run(
+        conv1Id, userId, 'assistant',
+        `Trong tháng ${m1} (tổng chi 8.750.000đ), các danh mục chi nhiều nhất là: 1. Nhà ở: 4.000.000đ (45.7%); 2. Hóa đơn: 1.090.000đ (12.5%); 3. Tiết kiệm: 1.000.000đ (11.4%).`,
+        'category_spending',
+        JSON.stringify({
+          metricCards: [
+            { label: 'Nhà ở', value: '4.000.000đ (45.7%)', tone: 'expense' },
+            { label: 'Hóa đơn', value: '1.090.000đ (12.5%)', tone: 'expense' },
+            { label: 'Tiết kiệm', value: '1.000.000đ (11.4%)', tone: 'expense' },
+          ],
+          followUpLinks: [{ label: 'Xem Báo cáo danh mục', view: 'reports' }],
+        }),
+        'local-analytics'
+      );
+
+      const conv2Id = insertConv.run(userId, 'Tiến độ mục tiêu tiết kiệm').lastInsertRowid;
+      insertMsg.run(conv2Id, userId, 'user', 'Kiểm tra tiến độ các mục tiêu tiết kiệm của tôi', 'goals', null, 'user');
+      insertMsg.run(
+        conv2Id, userId, 'assistant',
+        'Bạn đang có 3 mục tiêu tiết kiệm với tổng tích lũy 17.000.000đ / 26.000.000đ. Mục tiêu tiến độ cao nhất là "Laptop học tập" (70%, còn thiếu 4.500.000đ).',
+        'goals',
+        JSON.stringify({
+          metricCards: [
+            { label: 'Tổng đã tiết kiệm', value: '17.000.000đ', tone: 'income' },
+            { label: 'Gần hoàn thành nhất', value: 'Laptop học tập (70%)' },
+          ],
+          followUpLinks: [{ label: 'Mở trang Mục tiêu', view: 'goals' }],
+        }),
+        'local-analytics'
+      );
     }
   }
 }
